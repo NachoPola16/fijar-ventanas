@@ -62,6 +62,14 @@ sealed class Escritorios : IDisposable {
     DateTime leerActual, restaurarDesde, reintentarCom, proximaCaptura;
     bool congelado, pendiente, leyendoOrden, procesandoFoco;
     HashSet<IntPtr> gestionadas = new HashSet<IntPtr>();
+    bool recordarOrden = true;
+
+    public bool RecordarOrden {
+        set {
+            recordarOrden = value;
+            if (!value) { orden.Clear(); pendiente = false; }
+        }
+    }
 
     public Escritorios() {
         eventoFoco = CambioFoco;
@@ -198,7 +206,7 @@ sealed class Escritorios : IDisposable {
     }
 
     void CambioFoco(IntPtr h, uint tipo, IntPtr ventana, int objeto, int hijo, uint hilo, uint momento) {
-        if (congelado || leyendoOrden || procesandoFoco || gestionadas.Count == 0) return;
+        if (!recordarOrden || congelado || leyendoOrden || procesandoFoco || gestionadas.Count == 0) return;
         procesandoFoco = true;
         try {
             // Consultar sin caché para no guardar en el escritorio de salida el orden del destino.
@@ -238,7 +246,7 @@ sealed class Escritorios : IDisposable {
     public void Ciclo(HashSet<IntPtr> managed, bool frozen) {
         gestionadas = managed;
         congelado = frozen;
-        if (managed.Count == 0 || !SeguirEscritorio() || frozen) return;
+        if (!recordarOrden || managed.Count == 0 || !SeguirEscritorio() || frozen) return;
         if (pendiente) {
             if (DateTime.UtcNow < restaurarDesde) return;
             RestaurarOrden(managed);
@@ -264,7 +272,7 @@ sealed class Escritorios : IDisposable {
     public void RestaurarOrden(HashSet<IntPtr> managed) {
         List<IntPtr> anterior;
         var actual = Actual();
-        if (actual == Guid.Empty || !orden.TryGetValue(actual, out anterior)) return;
+        if (!recordarOrden || actual == Guid.Empty || !orden.TryGetValue(actual, out anterior)) return;
         var visibles = VentanasVisibles();
         var presentes = new HashSet<IntPtr>(visibles);
         var deseadas = anterior.FindAll(presentes.Contains);
@@ -282,13 +290,16 @@ sealed class Escritorios : IDisposable {
                 (detras == IntPtr.Zero || visibles.IndexOf(detras) > posActual)) continue;
 
             var insertar = delante;
-            if (insertar == IntPtr.Zero) {
-                // Cuando la ventana iba primera, subirla lo justo para superar a su siguiente vecina.
-                for (int j = visibles.IndexOf(detras) - 1; j >= 0; j--) {
-                    if (EsTopmost(visibles[j]) != topmost) break;
-                    if (visibles[j] != ventana) { insertar = visibles[j]; break; }
-                }
-                if (insertar == IntPtr.Zero && topmost) insertar = new IntPtr(-1);
+            if (insertar == IntPtr.Zero ||
+                (detras != IntPtr.Zero && visibles.IndexOf(insertar) > visibles.IndexOf(detras))) {
+                // If Windows reverses the neighbours, keep the pin ahead of its next neighbour
+                // without rearranging the ordinary windows.
+                if (detras != IntPtr.Zero && posActual < visibles.IndexOf(detras)) continue;
+                // Use the native predecessor, including invisible windows. Windows can ignore
+                // HWND_TOP for a background window when the next neighbour owns the foreground.
+                insertar = Nat.GetWindow(detras, 3);  // GW_HWNDPREV
+                if (insertar == IntPtr.Zero || EsTopmost(insertar) != topmost)
+                    insertar = new IntPtr(topmost ? -1 : -2);  // HWND_TOPMOST or HWND_NOTOPMOST
             }
             if (Nat.SetWindowPos(ventana, insertar, 0, 0, 0, 0, SoloOrden)) visibles = VentanasVisibles();
         }

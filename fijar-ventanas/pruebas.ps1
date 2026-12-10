@@ -1,4 +1,5 @@
 ﻿# Compile the production rule manager and exercise it with disposable windows and settings.
+param([switch]$Escritorios)
 $ErrorActionPreference = 'Stop'
 $pruebasDir = Join-Path ([IO.Path]::GetTempPath()) ('fijar-pruebas-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $pruebasDir | Out-Null
@@ -6,13 +7,14 @@ try {
     $codigo = Join-Path $pruebasDir 'Pruebas.cs'
     $exe = Join-Path $pruebasDir 'Pruebas.exe'
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $fuentes = 'fijar-ventanas.cs','Escritorios.cs','Reglas.cs','Rutas.cs','PanelAnclajes.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $fuentes = 'fijar-ventanas.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $fuentes += $codigo
     $fuentePruebas = @"
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -206,6 +208,134 @@ static class Pruebas {
         Console.WriteLine("OK desanclaje desde el atajo inmediatamente despues de reiniciar");
     }
 
+    static void AnclarDesdeSelector(Escritorios escritorios, string ruta) {
+        var nativas = new AnclajesPrueba();
+        var gestor = new GestorReglas(escritorios, nativas.Consultar, nativas.Cambiar, ruta);
+        using (var primera = new ProcesoVentana("SelectorDuplicado"))
+        using (var segunda = new ProcesoVentana("SelectorDuplicado")) {
+            nativas.Estado.Add(primera.Handle, false);
+            nativas.Estado.Add(segunda.Handle, false);
+            try {
+                var disponibles = gestor.DisponiblesParaAnclar();
+                Verificar(disponibles.ContainsKey(primera.Handle) && disponibles.ContainsKey(segunda.Handle) &&
+                    disponibles[primera.Handle] != disponibles[segunda.Handle], "el selector distingue titulos iguales");
+                var regla = gestor.AnclarSeleccionada(primera.Handle);
+                Verificar(nativas.Estado[primera.Handle] && !nativas.Estado[segunda.Handle] &&
+                    regla.Ventana == primera.Handle && File.Exists(ruta), "se ancla y guarda solo la ventana elegida");
+                Verificar(ReferenceEquals(regla, gestor.AnclarSeleccionada(primera.Handle)) && nativas.Estado[primera.Handle],
+                    "reintentar el alta no alterna el anclaje");
+
+                disponibles = gestor.DisponiblesParaAnclar();
+                Verificar(!disponibles.ContainsKey(primera.Handle) && disponibles.ContainsKey(segunda.Handle),
+                    "las ventanas gestionadas desaparecen del selector");
+                gestor.CerrarSelectorAnclaje();
+                bool cancelada = false;
+                try { gestor.AnclarSeleccionada(segunda.Handle); }
+                catch (InvalidOperationException) { cancelada = true; }
+                Verificar(cancelada && !nativas.Estado[segunda.Handle], "cancelar invalida la seleccion anterior");
+                Verificar(gestor.DisponiblesParaAnclar().ContainsKey(segunda.Handle), "se puede reabrir el selector tras cancelar");
+                nativas.Estado[segunda.Handle] = true;
+                gestor.AnclarSeleccionada(segunda.Handle);
+                Verificar(nativas.Estado[segunda.Handle] && gestor.Reglas.Count == 2,
+                    "si Windows ancla entre la lista y la seleccion, se guarda sin desanclar");
+            } finally { gestor.CerrarSelectorAnclaje(); }
+        }
+
+        var temporal = new ProcesoVentana("SelectorCaducado");
+        var handle = temporal.Handle;
+        using (temporal) {
+            nativas.Estado.Add(handle, false);
+            Verificar(gestor.DisponiblesParaAnclar().ContainsKey(handle), "se ofrece la ventana antes de cerrarse");
+        }
+        try {
+            bool caducada = false;
+            try { gestor.AnclarSeleccionada(handle); }
+            catch (InvalidOperationException) { caducada = true; }
+            Verificar(caducada && !nativas.Estado[handle] && gestor.Reglas.Count == 2,
+                "rechazar la seleccion cerrada no altera las reglas");
+        } finally { gestor.CerrarSelectorAnclaje(); }
+        Console.WriteLine("OK window picker, duplicate titles, idempotency and stale selection");
+    }
+
+    static bool Delante(IntPtr primero, IntPtr segundo) {
+        var ventanas = new List<IntPtr>();
+        Nat.EnumWindows(delegate(IntPtr h, IntPtr datos) { ventanas.Add(h); return true; }, IntPtr.Zero);
+        return ventanas.Contains(primero) && ventanas.Contains(segundo) &&
+            ventanas.IndexOf(primero) < ventanas.IndexOf(segundo);
+    }
+
+    static void CapturarORestaurar(Escritorios escritorios, HashSet<IntPtr> ancladas) {
+        escritorios.Ciclo(ancladas, false);
+        Thread.Sleep(260);
+        escritorios.Ciclo(ancladas, false);
+    }
+
+    static void OrdenPorEscritorio() {
+        var shell = (IServiceProv)Activator.CreateInstance(Type.GetTypeFromCLSID(
+            new Guid("C2F03A33-21F5-47FA-B4BB-156362A2F239")));
+        var servicio = new Guid("C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B");
+        var iid = typeof(IDesktopManagerInternal).GUID;
+        object resultado;
+        Marshal.ThrowExceptionForHR(shell.QueryService(ref servicio, ref iid, out resultado));
+        var api = (IDesktopManagerInternal)resultado;
+        var inicial = api.GetCurrentDesktop();
+        var temporales = new List<IDesktop>();
+        try {
+            for (int i = 0; i < 3; i++) temporales.Add(api.CreateDesktop());
+            api.SwitchDesktop(temporales[0]);
+            Thread.Sleep(650);
+            using (var escritorios = new Escritorios())
+            using (var anclada = new ProcesoVentana("Anclada")) {
+                var ids = new List<Guid> { temporales[0].GetId(), temporales[1].GetId() };
+                var ancladas = new HashSet<IntPtr> { anclada.Handle };
+                api.SwitchDesktop(temporales[1]);
+                Thread.Sleep(650);
+                Verificar(escritorios.Situar(anclada.Handle, ids), "pin moves to the second desktop");
+                using (var anterior = new ProcesoVentana("Anterior"))
+                using (var siguiente = new ProcesoVentana("Siguiente")) {
+                    const uint soloOrden = 0x13;
+                    Nat.SetWindowPos(anclada.Handle, anterior.Handle, 0, 0, 0, 0, soloOrden);
+                    Nat.SetWindowPos(siguiente.Handle, anclada.Handle, 0, 0, 0, 0, soloOrden);
+                    Verificar(Delante(anterior.Handle, anclada.Handle) && Delante(anclada.Handle, siguiente.Handle),
+                        "initial order has an ordinary window on each side of the pin");
+                    CapturarORestaurar(escritorios, ancladas);
+                    api.SwitchDesktop(temporales[2]);
+                    Thread.Sleep(650);
+                    Verificar(escritorios.Situar(anclada.Handle, ids) && !escritorios.EnActual(anclada.Handle),
+                        "pin stays out of the excluded desktop");
+                    CapturarORestaurar(escritorios, ancladas);
+                    api.SwitchDesktop(temporales[1]);
+                    Thread.Sleep(650);
+                    Nat.SetWindowPos(anclada.Handle, siguiente.Handle, 0, 0, 0, 0, soloOrden);
+                    Nat.SetWindowPos(anterior.Handle, anclada.Handle, 0, 0, 0, 0, soloOrden);
+                    Verificar(Delante(siguiente.Handle, anclada.Handle) && Delante(anclada.Handle, anterior.Handle),
+                        "ordinary neighbours reverse on return");
+                    var foco = Nat.GetForegroundWindow();
+                    CapturarORestaurar(escritorios, ancladas);
+                    Verificar(Delante(anclada.Handle, siguiente.Handle) && Delante(siguiente.Handle, anterior.Handle),
+                        "pin stays above its original successor without reversing the ordinary windows");
+                    Verificar(foco == Nat.GetForegroundWindow(), "restoring order preserves the foreground window");
+                }
+            }
+        } finally {
+            api.SwitchDesktop(inicial);
+            foreach (var desktop in temporales) api.RemoveDesktop(desktop, inicial);
+        }
+        Console.WriteLine("OK desktop exclusion, reversed window order and foreground preservation");
+    }
+
+    static void AjustesPersistentes(string ruta) {
+        var inicial = Ajustes.Cargar(ruta);
+        Verificar(inicial.Atajo && inicial.Orden && inicial.Monitores, "sin archivo todo queda activado");
+        new Ajustes { Atajo = false, Monitores = false }.Guardar(ruta);
+        new Ajustes { Atajo = false, Orden = false }.Guardar(ruta);
+        var leidos = Ajustes.Cargar(ruta);
+        Verificar(!leidos.Atajo && !leidos.Orden && leidos.Monitores, "los ajustes se guardan y se reemplazan");
+        File.WriteAllText(ruta, "no es xml");
+        Verificar(Ajustes.Cargar(ruta).Atajo, "un archivo roto no impide arrancar");
+        Console.WriteLine("OK settings persistence");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length != 0 && args[0] == "--ventana") {
@@ -216,11 +346,14 @@ static class Pruebas {
             return 0;
         }
         try {
+            if (args.Length > 1 && args[1] == "--escritorios") OrdenPorEscritorio();
             using (var escritorios = new Escritorios()) {
                 PersistenciaYAmbiguedad(escritorios, Path.Combine(args[0], "persistencia.xml"));
                 ImportarAnclajeExistente(escritorios, Path.Combine(args[0], "importacion.xml"));
                 AlcanceYGuardadoFallido(escritorios, Path.Combine(args[0], "alcance.xml"));
                 QuitarAntesDelPrimerCiclo(escritorios, Path.Combine(args[0], "atajo.xml"));
+                AnclarDesdeSelector(escritorios, Path.Combine(args[0], "selector.xml"));
+                AjustesPersistentes(Path.Combine(args[0], "ajustes.xml"));
                 var gestor = new GestorReglas(escritorios, h => false, (h, valor) => true, Path.Combine(args[0], "panel.xml"));
                 using (var bandeja = new Bandeja(gestor, escritorios)) {
                     bandeja.Abrir();
@@ -242,7 +375,9 @@ static class Pruebas {
     [IO.File]::WriteAllText($codigo, $fuentePruebas, [Text.Encoding]::UTF8)
     & $csc /nologo /target:exe /platform:x64 /main:Pruebas "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll $fuentes
     if ($LASTEXITCODE -ne 0) { throw "No se pudieron compilar las pruebas ($LASTEXITCODE)" }
-    & $exe $pruebasDir
+    $argsPrueba = @($pruebasDir)
+    if ($Escritorios) { $argsPrueba += '--escritorios' }
+    & $exe @argsPrueba
     if ($LASTEXITCODE -ne 0) { throw "Fallo en las pruebas ($LASTEXITCODE)" }
 } finally {
     Get-ChildItem -LiteralPath $pruebasDir -File | Remove-Item

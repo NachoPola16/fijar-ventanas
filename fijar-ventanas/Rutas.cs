@@ -8,6 +8,7 @@ static class Rutas {
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "fijar-ventanas");
 
     public static string Reglas { get { return Path.Combine(datos, "anclajes.xml"); } }
+    public static string Ajustes { get { return Path.Combine(datos, "ajustes.xml"); } }
     public static string Log { get { return Path.Combine(portable ? datos : Path.GetTempPath(), "fijar-ventanas.log"); } }
 
     public static void Preparar() {

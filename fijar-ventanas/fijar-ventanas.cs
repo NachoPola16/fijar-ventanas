@@ -9,6 +9,10 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyProduct("Linde")]
+[assembly: System.Reflection.AssemblyTitle("Linde")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+
 [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IServiceProv { [PreserveSig] int QueryService(ref Guid s, ref Guid r, [MarshalAs(UnmanagedType.Interface)] out object o); }
 [ComImport, Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -77,6 +81,7 @@ class Principal : Form {
     GestorReglas gestor;
     Bandeja bandeja;
     bool atajoRegistrado;
+    Ajustes ajustes;
     IntPtr ventanaUltimoAtajo;
     int instanteUltimoAtajo;
     bool ultimoAtajoWin32;
@@ -105,13 +110,32 @@ class Principal : Form {
         InitCom();
         escritorios = new Escritorios();
         gestor = new GestorReglas(escritorios, ConsultarAnclaje, CambiarAnclaje);
-        bandeja = new Bandeja(gestor, escritorios);
-        atajoRegistrado = Nat.RegisterHotKey(h, IdAtajo, ModWin | ModAlt | ModSinRepetir, (uint)Keys.A);
-        if (!atajoRegistrado)
-            Log("Win+Alt+A no disponible para el registro global (Win32 " + Marshal.GetLastWin32Error() +
-                "). El cliente pin-ventana sigue disponible para asignarlo externamente.");
+        ajustes = Ajustes.Cargar(Rutas.Ajustes);
+        bandeja = new Bandeja(gestor, escritorios, ajustes, GuardarAjustes);
+        AplicarAjustes();
         tick.Interval = 250; tick.Tick += delegate { Ciclo(); }; tick.Start();
         Log("Arrancado. Monitores: " + Firma() + ". COM " + (pins != null ? "ok" : "NO disponible"));
+    }
+    void GuardarAjustes(Ajustes nuevos) {
+        nuevos.Guardar(Rutas.Ajustes);   // if this throws, nothing changes
+        ajustes.Atajo = nuevos.Atajo;
+        ajustes.Orden = nuevos.Orden;
+        ajustes.Monitores = nuevos.Monitores;
+        AplicarAjustes();
+    }
+
+    void AplicarAjustes() {
+        escritorios.RecordarOrden = ajustes.Orden;
+        if (!ajustes.Monitores) { pasadaSiguiente = -1; congelado = apagadas; }
+        if (ajustes.Atajo && !atajoRegistrado) {
+            atajoRegistrado = Nat.RegisterHotKey(Handle, IdAtajo, ModWin | ModAlt | ModSinRepetir, (uint)Keys.A);
+            if (!atajoRegistrado)
+                Log("Win+Alt+A no disponible para el registro global (Win32 " + Marshal.GetLastWin32Error() +
+                    "). El cliente pin-ventana sigue disponible para asignarlo externamente.");
+        } else if (!ajustes.Atajo && atajoRegistrado) {
+            Nat.UnregisterHotKey(Handle, IdAtajo);
+            atajoRegistrado = false;
+        }
     }
     protected override void SetVisibleCore(bool v) { base.SetVisibleCore(false); }
 
@@ -270,11 +294,14 @@ class Principal : Form {
         // los cambios de monitor con las pantallas apagadas no recolocan nada: se espera al aviso de encendido
         if (apagadas && porque == "cambio de monitores") { congelado = true; return; }
         apagadas = false;
+        if (!ajustes.Monitores) { congelado = false; pasadaSiguiente = -1; firmaDesde = DateTime.Now; return; }
         congelado = true; motivo = porque; eventoEn = DateTime.Now; pasadaSiguiente = 0;
         Log("Evento: " + porque + " -> recolocacion en " + string.Join("/", Array.ConvertAll(Pasadas, delegate (int x) { return (x / 1000).ToString(); })) + " s");
     }
 
     int AlternarConAtajo(IntPtr h, bool win32) {
+        // Also covers the pin-ventana client when Win+Alt+A is mapped externally.
+        if (!ajustes.Atajo) return 0;
         int ahora = Environment.TickCount;
         int transcurrido = unchecked(ahora - instanteUltimoAtajo);
         // PowerToys and RegisterHotKey can react to the same press.
@@ -340,8 +367,8 @@ class Principal : Form {
             ventana = Oculta();
         }
         if (ventana == IntPtr.Zero) {
-            MessageBox.Show("Fijar ventanas ya está iniciándose. Inténtalo de nuevo en unos segundos.",
-                "Fijar ventanas", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("Linde ya está iniciándose. Inténtalo de nuevo en unos segundos.",
+                "Linde", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
         uint pid;
@@ -352,21 +379,21 @@ class Principal : Form {
                 ruta = proceso.MainModule.FileName;
         } catch (Exception ex) {
             Log("No se pudo identificar la instancia activa: " + ex.Message);
-            MessageBox.Show("Fijar ventanas ya está abierto. Usa su icono junto al reloj de Windows.",
-                "Fijar ventanas", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("Linde ya está en marcha. Usa su icono junto al reloj de Windows.",
+                "Linde", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
 
         if (!string.Equals(ruta, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)) {
-            MessageBox.Show("Ya se está ejecutando otra copia de Fijar ventanas. Para abrir esta copia, usa «Salir» en el icono de la bandeja de Windows.",
-                "Fijar ventanas", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("Ya se está ejecutando otra copia de Linde. Para abrir esta copia, usa «Salir» en el icono de la bandeja de Windows.",
+                "Linde", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
 
         Nat.AllowSetForegroundWindow(pid);
         if (Nat.PostMessage(ventana, MsgAbrirPanel, IntPtr.Zero, IntPtr.Zero)) return true;
-        MessageBox.Show("No se pudo abrir el panel. Usa el icono de Fijar ventanas junto al reloj de Windows.",
-            "Fijar ventanas", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show("No se pudo abrir el panel. Usa el icono de Linde junto al reloj de Windows.",
+            "Linde", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return false;
     }
 
@@ -397,10 +424,10 @@ class Principal : Form {
                     Application.Run(principal);
                 }
             } catch (Exception ex) {
-                Log("No se pudo abrir Fijar ventanas: " + ex);
+                Log("No se pudo abrir Linde: " + ex);
                 if (opcion == "--panel") {
-                    MessageBox.Show("No se pudo abrir Fijar ventanas. Si usas la edición portable, extrae el ZIP en una carpeta donde puedas guardar archivos. Registro: " + LogPath + ".",
-                        "Fijar ventanas", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show("No se pudo abrir Linde. Si usas la edición portable, extrae el ZIP en una carpeta donde puedas guardar archivos. Registro: " + LogPath + ".",
+                        "Linde", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 return 9;
             }

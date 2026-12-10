@@ -28,26 +28,25 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     & (Join-Path $PSScriptRoot 'fijar-ventanas\build.ps1') -Destino $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $stage
-    $docs = Join-Path $PSScriptRoot 'docs'
-    if (Test-Path -LiteralPath $docs) { Copy-Item -LiteralPath $docs -Destination $stage -Recurse }
     $imageDir = Join-Path $stage 'docs\images'
     New-Item -ItemType Directory -Force $imageDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\images\panel.png') -Destination $imageDir
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\ROADMAP.md') -Destination (Join-Path $stage 'docs')
     $license = Join-Path $PSScriptRoot 'LICENSE'
     if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination $stage }
 
     & $InnoSetupCompiler '/Qp' "/DPackageStage=$stage" "/O$stage" (Join-Path $PSScriptRoot 'installer.iss')
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)." }
 
-    $setup = Join-Path $stage 'FijarVentanas-Setup-x64.exe'
-    $portable = Join-Path $stage 'FijarVentanas-Portable-x64.zip'
+    $setup = Join-Path $stage 'Linde-Setup-x64.exe'
+    $portable = Join-Path $stage 'Linde-Portable-x64.zip'
     New-Item -ItemType File -Path (Join-Path $stage 'fijar-ventanas\portable.flag') | Out-Null
     $payload = Get-ChildItem -LiteralPath $stage | Where-Object FullName -ne $setup
     Compress-Archive -LiteralPath $payload.FullName -DestinationPath $portable -CompressionLevel Optimal
 
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     Copy-Item -LiteralPath $setup, $portable -Destination $OutputDirectory -Force
-    Get-Item -LiteralPath (Join-Path $OutputDirectory 'FijarVentanas-Setup-x64.exe'), (Join-Path $OutputDirectory 'FijarVentanas-Portable-x64.zip')
+    Get-Item -LiteralPath (Join-Path $OutputDirectory 'Linde-Setup-x64.exe'), (Join-Path $OutputDirectory 'Linde-Portable-x64.zip')
 } finally {
     $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
     if ((Split-Path -Parent $resolvedStage) -eq (Get-Item ([IO.Path]::GetTempPath())).FullName.TrimEnd('\') -and (Split-Path -Leaf $resolvedStage) -like 'fijar-package-*') {

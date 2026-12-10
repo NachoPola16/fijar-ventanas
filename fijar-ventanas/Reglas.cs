@@ -23,6 +23,8 @@ sealed class GestorReglas {
     readonly uint procesoPropio = (uint)Process.GetCurrentProcess().Id;
     readonly HashSet<IntPtr> activas = new HashSet<IntPtr>();
     readonly List<Regla> reglas = new List<Regla>();
+    readonly Dictionary<IntPtr, VentanaRegla> candidatasAnclaje = new Dictionary<IntPtr, VentanaRegla>();
+    string marcaSelector;
     DateTime examinarDeNuevo;
     Exception errorCarga;
 
@@ -271,17 +273,23 @@ sealed class GestorReglas {
             return 0;
         }
         if (!anclar(hwnd, true)) return 6;
-        regla = Nueva(ventana);
+        GuardarNueva(ventana, true);
+        return 0;
+    }
+
+    Regla GuardarNueva(VentanaRegla ventana, bool seAnclo, string marca = null) {
+        var regla = Nueva(ventana);
         reglas.Add(regla);
         try { Guardar(); }
         catch {
             reglas.Remove(regla);
-            activas.Remove(hwnd);
-            anclar(hwnd, false);
+            activas.Remove(ventana.Handle);
+            if (seAnclo && (marca == null || GetProp(ventana.Handle, marca) != IntPtr.Zero))
+                anclar(ventana.Handle, false);
             throw;
         }
         regla.Estado = "Anclada";
-        return 0;
+        return regla;
     }
 
     public void Configurar(Regla regla, List<Guid> ids) {
@@ -350,14 +358,100 @@ sealed class GestorReglas {
                 resultado.Add(h, ventana.Nombre.Length > 0 ? ventana.Nombre : ventana.Clase);
             return true;
         }, IntPtr.Zero);
-        var titulos = new List<string>(resultado.Values);
+        DistinguirTitulos(resultado);
+        return resultado;
+    }
+
+    static void DistinguirTitulos(Dictionary<IntPtr, string> resultado) {
+        var repeticiones = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (string titulo in resultado.Values) {
+            int total;
+            repeticiones.TryGetValue(titulo, out total);
+            repeticiones[titulo] = total + 1;
+        }
+        var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (IntPtr h in new List<IntPtr>(resultado.Keys)) {
             string titulo = resultado[h];
-            if (titulos.FindAll(t => t == titulo).Count < 2) continue;
+            if (repeticiones[titulo] < 2) continue;
+            int indice;
+            indices.TryGetValue(titulo, out indice);
+            indices[titulo] = ++indice;
+            resultado[h] = titulo + " · " + indice + "/" + repeticiones[titulo];
             RECT r;
-            if (Nat.GetWindowRect(h, out r)) resultado[h] = titulo + " · posición " + r.Left + ", " + r.Top;
+            if (Nat.IsIconic(h)) resultado[h] += " (minimizada)";
+            else if (Nat.GetWindowRect(h, out r)) resultado[h] += " (" + r.Left + ", " + r.Top + ")";
         }
-        return resultado;
+    }
+
+    public Dictionary<IntPtr, string> DisponiblesParaAnclar() {
+        CerrarSelectorAnclaje();
+        marcaSelector = "Linde.Selector." + Guid.NewGuid().ToString("N");
+        var ventanas = new List<IntPtr>();
+        var resultado = new Dictionary<IntPtr, string>();
+        Nat.EnumWindows(delegate(IntPtr h, IntPtr l) {
+            ventanas.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        try {
+            foreach (var h in ventanas) {
+                if (!DisponibleEnEscritorio(h) || Vinculada(h) != null || anclada(h) != false) continue;
+                // A window that reuses the HWND will not inherit this property.
+                if (!SetProp(h, marcaSelector, new IntPtr(1))) continue;
+                candidatasAnclaje.Add(h, null);
+                var ventana = Identificar(h);
+                if (ventana == null || GetProp(h, marcaSelector) == IntPtr.Zero) {
+                    RemoveProp(h, marcaSelector);
+                    candidatasAnclaje.Remove(h);
+                    continue;
+                }
+                candidatasAnclaje[h] = ventana;
+                resultado.Add(h, ventana.Nombre.Length > 0 ? ventana.Nombre : ventana.Clase);
+            }
+            DistinguirTitulos(resultado);
+            return resultado;
+        } catch {
+            CerrarSelectorAnclaje();
+            throw;
+        }
+    }
+
+    public Regla AnclarSeleccionada(IntPtr h) {
+        const string noDisponible = "Esta ventana ya no está disponible. Abre de nuevo el selector.";
+        VentanaRegla original;
+        if (!candidatasAnclaje.TryGetValue(h, out original) || !DisponibleEnEscritorio(h) ||
+            GetProp(h, marcaSelector) == IntPtr.Zero) throw new InvalidOperationException(noDisponible);
+        var ventana = Identificar(h);
+        if (ventana == null || original.Clase != ventana.Clase ||
+            !string.Equals(original.Aplicacion, ventana.Aplicacion, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(noDisponible);
+
+        var existente = Vinculada(h);
+        if (existente != null) return existente;
+        var pendientes = reglas.FindAll(r => !Viva(r) && ventana.Coincide(r));
+        if (pendientes.Count > 1)
+            throw new InvalidOperationException("Hay varios anclajes guardados para esta aplicación. Selecciona uno y usa «Elegir ventana».");
+        bool? nativa = anclada(h);
+        if (!nativa.HasValue || GetProp(h, marcaSelector) == IntPtr.Zero)
+            throw new InvalidOperationException(noDisponible);
+        if (pendientes.Count == 1) {
+            Vincular(pendientes[0], h);
+            return pendientes[0];
+        }
+        if (!nativa.Value && !anclar(h, true))
+            throw new InvalidOperationException("Windows no pudo anclar esta ventana.");
+        return GuardarNueva(ventana, !nativa.Value, marcaSelector);
+    }
+
+    public void CerrarSelectorAnclaje() {
+        foreach (IntPtr h in candidatasAnclaje.Keys) RemoveProp(h, marcaSelector);
+        candidatasAnclaje.Clear();
+        marcaSelector = null;
+    }
+
+    bool DisponibleEnEscritorio(IntPtr h) {
+        int oculta;
+        return Candidata(h) && escritorios.EnActual(h) &&
+            (Nat.DwmGetWindowAttribute(h, 14, out oculta, 4) != 0 || oculta == 0);
     }
 
     bool Candidata(IntPtr h) {
@@ -480,6 +574,9 @@ sealed class GestorReglas {
     [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant valor);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Nat.EnumWinProc f, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string nombre, IntPtr valor);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h, string nombre);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr h, string nombre);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acceso, bool heredar, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
