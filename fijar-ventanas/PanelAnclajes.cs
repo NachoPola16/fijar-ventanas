@@ -32,6 +32,10 @@ sealed class Bandeja : IDisposable {
             if (actual != Guid.Empty) escritorios.Situar(panel.Handle, new List<Guid> { actual });
         }
         if (panel.WindowState == FormWindowState.Minimized) panel.WindowState = FormWindowState.Normal;
+        // A hidden startup launch can suppress the first native ShowWindow request.
+        // WinForms may already report Visible while the native window is still hidden.
+        if (!panel.Visible) panel.Show();
+        if (!Nat.IsWindowVisible(panel.Handle)) Nat.ShowWindow(panel.Handle, 5);
         panel.Activate();
     }
 

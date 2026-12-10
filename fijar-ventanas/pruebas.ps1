@@ -221,6 +221,15 @@ static class Pruebas {
                 ImportarAnclajeExistente(escritorios, Path.Combine(args[0], "importacion.xml"));
                 AlcanceYGuardadoFallido(escritorios, Path.Combine(args[0], "alcance.xml"));
                 QuitarAntesDelPrimerCiclo(escritorios, Path.Combine(args[0], "atajo.xml"));
+                var gestor = new GestorReglas(escritorios, h => false, (h, valor) => true, Path.Combine(args[0], "panel.xml"));
+                using (var bandeja = new Bandeja(gestor, escritorios)) {
+                    bandeja.Abrir();
+                    var panel = Application.OpenForms[0];
+                    Nat.ShowWindow(panel.Handle, 0);
+                    bandeja.Abrir();
+                    if (!Nat.IsWindowVisible(panel.Handle)) throw new Exception("Panel remained hidden after reopening.");
+                    Console.WriteLine("OK reopening a hidden panel");
+                }
             }
             return 0;
         } catch (Exception ex) {
