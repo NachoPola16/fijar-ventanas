@@ -1,0 +1,489 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Xml;
+
+sealed class Regla {
+    public string Nombre { get; internal set; }
+    public List<Guid> Escritorios { get; internal set; }
+    public IntPtr Ventana { get; internal set; }
+    public string Estado { get; internal set; }
+    internal string Aplicacion, Clase;
+    internal uint Proceso;
+}
+
+sealed class GestorReglas {
+    readonly Escritorios escritorios;
+    readonly Func<IntPtr, bool?> anclada;
+    readonly Func<IntPtr, bool, bool> anclar;
+    readonly string ruta;
+    readonly uint procesoPropio = (uint)Process.GetCurrentProcess().Id;
+    readonly HashSet<IntPtr> activas = new HashSet<IntPtr>();
+    readonly List<Regla> reglas = new List<Regla>();
+    DateTime examinarDeNuevo;
+    Exception errorCarga;
+
+    public List<Regla> Reglas { get { return reglas; } }
+    public HashSet<IntPtr> Activas { get { return activas; } }
+
+    public GestorReglas(Escritorios escritorios, Func<IntPtr, bool?> anclada,
+                       Func<IntPtr, bool, bool> anclar, string ruta = null) {
+        this.escritorios = escritorios;
+        this.anclada = anclada;
+        this.anclar = anclar;
+        this.ruta = Path.GetFullPath(ruta ?? Rutas.Reglas);
+        try {
+            Cargar();
+        } catch (Exception ex) {
+            reglas.Clear();
+            errorCarga = ex;
+            Principal.Log("No se pudieron leer los anclajes guardados: " + ex.Message);
+        }
+    }
+
+    void Cargar() {
+        if (!File.Exists(ruta)) return;
+        var doc = new XmlDocument { XmlResolver = null };
+        using (var lector = XmlReader.Create(ruta)) doc.Load(lector);
+        if (doc.DocumentElement == null || doc.DocumentElement.Name != "anclajes" ||
+            doc.DocumentElement.GetAttribute("version") != "1")
+            throw new InvalidDataException("Formato de anclajes desconocido.");
+        foreach (XmlElement nodo in doc.DocumentElement.SelectNodes("regla")) {
+            var regla = new Regla {
+                Aplicacion = nodo.GetAttribute("aplicacion"),
+                Clase = ClaseEstable(nodo.GetAttribute("clase")),
+                Nombre = nodo.GetAttribute("nombre"),
+                Estado = "Esperando a la aplicación",
+                Escritorios = new List<Guid>()
+            };
+            foreach (XmlElement escritorio in nodo.SelectNodes("escritorio")) {
+                Guid id;
+                if (!Guid.TryParse(escritorio.InnerText, out id) || id == Guid.Empty)
+                    throw new InvalidDataException("Identificador de escritorio incorrecto.");
+                if (!regla.Escritorios.Contains(id)) regla.Escritorios.Add(id);
+            }
+            if (regla.Aplicacion.Length == 0 || regla.Clase.Length == 0)
+                throw new InvalidDataException("Falta la identidad de una ventana anclada.");
+            reglas.Add(regla);
+        }
+    }
+
+    void Guardar() {
+        if (errorCarga != null)
+            throw new InvalidOperationException("Revisa el archivo de anclajes guardados antes de cambiar las reglas.", errorCarga);
+        Directory.CreateDirectory(Path.GetDirectoryName(ruta));
+        string temporal = ruta + ".tmp";
+        try {
+            using (var archivo = new FileStream(temporal, FileMode.Create, FileAccess.Write, FileShare.None)) {
+                using (var xml = XmlWriter.Create(archivo, new XmlWriterSettings { Indent = true })) {
+                    xml.WriteStartElement("anclajes");
+                    xml.WriteAttributeString("version", "1");
+                    foreach (Regla regla in reglas) {
+                        xml.WriteStartElement("regla");
+                        xml.WriteAttributeString("aplicacion", regla.Aplicacion);
+                        xml.WriteAttributeString("clase", regla.Clase);
+                        xml.WriteAttributeString("nombre", regla.Nombre);
+                        foreach (Guid id in regla.Escritorios) xml.WriteElementString("escritorio", id.ToString());
+                        xml.WriteEndElement();
+                    }
+                    xml.WriteEndElement();
+                }
+                archivo.Flush(true);
+            }
+            if (File.Exists(ruta)) File.Replace(temporal, ruta, null);
+            else File.Move(temporal, ruta);
+        } finally {
+            if (File.Exists(temporal)) File.Delete(temporal);
+        }
+    }
+
+    Regla Vinculada(IntPtr h) {
+        return reglas.Find(r => r.Ventana == h && Viva(r));
+    }
+
+    static bool Viva(Regla regla) {
+        if (regla.Ventana == IntPtr.Zero) return false;
+        uint pid;
+        GetWindowThreadProcessId(regla.Ventana, out pid);
+        return pid != 0 && pid == regla.Proceso;
+    }
+
+    void Asociar(Regla regla, IntPtr h) {
+        GetWindowThreadProcessId(h, out regla.Proceso);
+        regla.Ventana = h;
+        activas.Add(h);
+    }
+
+    void Aplicar(Regla regla) {
+        IntPtr h = regla.Ventana;
+        if (!Viva(regla)) return;
+        bool? nativa = anclada(h);
+        if (!nativa.HasValue) {
+            regla.Estado = "Esperando al Explorador";
+            return;
+        }
+        if (regla.Escritorios.Count == 0) {
+            regla.Estado = nativa.Value || anclar(h, true) ? "Anclada" : "Pendiente de anclar";
+            return;
+        }
+        if (escritorios.Actual() == Guid.Empty) {
+            regla.Estado = "Escritorios no disponibles";
+            return;
+        }
+        if (nativa.Value && !anclar(h, false)) {
+            regla.Estado = "Pendiente de cambiar los escritorios";
+            return;
+        }
+        if (escritorios.Situar(h, regla.Escritorios)) {
+            regla.Estado = "Anclada";
+            return;
+        }
+        var lista = escritorios.Lista();
+        regla.Estado = lista.Count > 0 && !regla.Escritorios.Exists(lista.ContainsKey)
+            ? "Elige un escritorio disponible" : "Pendiente de cambiar los escritorios";
+    }
+
+    public void Ciclo() {
+        activas.Clear();
+        foreach (var regla in reglas) {
+            if (regla.Ventana == IntPtr.Zero) continue;
+            if (Viva(regla)) activas.Add(regla.Ventana);
+            else regla.Ventana = IntPtr.Zero;
+        }
+        if (DateTime.UtcNow >= examinarDeNuevo) {
+            examinarDeNuevo = DateTime.UtcNow.AddSeconds(1);
+            BuscarVentanas();
+        }
+        foreach (var regla in reglas) Aplicar(regla);
+    }
+
+    void BuscarVentanas() {
+        var ventanas = new List<VentanaRegla>();
+        var pendientes = reglas.FindAll(r => r.Ventana == IntPtr.Zero);
+        var clases = new HashSet<string>();
+        foreach (var regla in pendientes) clases.Add(regla.Clase);
+        Nat.EnumWindows(delegate(IntPtr h, IntPtr l) {
+            if (activas.Contains(h) || !Candidata(h)) return true;
+            bool nativa = anclada(h) == true;
+            if (nativa) activas.Add(h);
+            if (!nativa && pendientes.Count == 0) return true;
+            string clase = ClaseVentana(h);
+            if (!nativa && !clases.Contains(clase)) return true;
+            var ventana = Identificar(h, clase);
+            if (ventana != null) {
+                ventana.Nativa = nativa;
+                ventanas.Add(ventana);
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        foreach (var regla in pendientes) {
+            var coincidencias = ventanas.FindAll(v => v.Coincide(regla));
+            regla.Estado = coincidencias.Count == 0 ? "Esperando a la aplicación" : "Elige una ventana";
+            var nativas = coincidencias.FindAll(v => v.Nativa);
+            if (regla.Escritorios.Count == 0 && nativas.Count == 1 &&
+                pendientes.FindAll(r => nativas[0].Coincide(r)).Count == 1) {
+                Asociar(regla, nativas[0].Handle);
+                ventanas.Remove(nativas[0]);
+                continue;
+            }
+            var mismoTitulo = coincidencias.FindAll(v => v.Nombre == regla.Nombre);
+            if (mismoTitulo.Count == 1 &&
+                pendientes.FindAll(r => mismoTitulo[0].Coincide(r) && r.Nombre == regla.Nombre).Count == 1) {
+                Asociar(regla, mismoTitulo[0].Handle);
+                ventanas.Remove(mismoTitulo[0]);
+            }
+        }
+        foreach (var regla in pendientes) {
+            if (regla.Ventana != IntPtr.Zero) continue;
+            var coincidencias = ventanas.FindAll(v => v.Coincide(regla));
+            if (coincidencias.Count != 1 ||
+                pendientes.FindAll(r => r.Ventana == IntPtr.Zero && coincidencias[0].Coincide(r)).Count != 1) continue;
+            Asociar(regla, coincidencias[0].Handle);
+            ventanas.Remove(coincidencias[0]);
+        }
+        Dictionary<Guid, string> escritoriosDisponibles = null;
+        foreach (var regla in pendientes) {
+            if (regla.Ventana != IntPtr.Zero || regla.Escritorios.Count == 0) continue;
+            if (escritoriosDisponibles == null) escritoriosDisponibles = escritorios.Lista();
+            if (escritoriosDisponibles.Count > 0 && !regla.Escritorios.Exists(escritoriosDisponibles.ContainsKey))
+                regla.Estado = "Elige un escritorio disponible";
+        }
+        if (errorCarga != null) return;
+        int inicial = reglas.Count;
+        foreach (var ventana in ventanas) {
+            if (ventana.Nativa && !pendientes.Exists(r => r.Ventana == IntPtr.Zero && ventana.Coincide(r)))
+                reglas.Add(Nueva(ventana));
+        }
+        if (reglas.Count == inicial) return;
+        try { Guardar(); }
+        catch {
+            reglas.RemoveRange(inicial, reglas.Count - inicial);
+            throw;
+        }
+    }
+
+    Regla Nueva(VentanaRegla ventana) {
+        var regla = new Regla {
+            Nombre = ventana.Nombre.Length == 0 ? ventana.Clase : ventana.Nombre,
+            Aplicacion = ventana.Aplicacion,
+            Clase = ventana.Clase,
+            Escritorios = new List<Guid>()
+        };
+        Asociar(regla, ventana.Handle);
+        return regla;
+    }
+
+    public int Alternar(IntPtr hwnd, bool consulta) {
+        if (!Candidata(hwnd)) return 2;
+        if (reglas.Exists(r => !Viva(r))) {
+            examinarDeNuevo = DateTime.MinValue;
+            Ciclo();
+        }
+        var regla = Vinculada(hwnd);
+        if (regla != null) {
+            if (consulta) return 10;
+            Quitar(regla);
+            return 0;
+        }
+        bool? nativa = anclada(hwnd);
+        if (!nativa.HasValue) return 5;
+        if (consulta) return nativa.Value ? 10 : 11;
+        var ventana = Identificar(hwnd);
+        var pendientes = reglas.FindAll(r => r.Ventana == IntPtr.Zero && ventana != null && ventana.Coincide(r));
+        if (pendientes.Count > 1) return 7;
+        if (nativa.Value) {
+            if (pendientes.Count == 1) {
+                Asociar(pendientes[0], hwnd);
+                Quitar(pendientes[0]);
+                return 0;
+            }
+            if (!anclar(hwnd, false)) return 6;
+            activas.Remove(hwnd);
+            return 0;
+        }
+        if (ventana == null) return 4;
+        if (pendientes.Count == 1) {
+            Vincular(pendientes[0], hwnd);
+            return 0;
+        }
+        if (!anclar(hwnd, true)) return 6;
+        regla = Nueva(ventana);
+        reglas.Add(regla);
+        try { Guardar(); }
+        catch {
+            reglas.Remove(regla);
+            activas.Remove(hwnd);
+            anclar(hwnd, false);
+            throw;
+        }
+        regla.Estado = "Anclada";
+        return 0;
+    }
+
+    public void Configurar(Regla regla, List<Guid> ids) {
+        if (!reglas.Contains(regla)) throw new InvalidOperationException("Este anclaje ya se ha quitado.");
+        var anteriores = regla.Escritorios;
+        var seleccion = new List<Guid>();
+        foreach (Guid id in ids) {
+            if (id == Guid.Empty) throw new ArgumentException("Elige un escritorio válido.");
+            if (!seleccion.Contains(id)) seleccion.Add(id);
+        }
+        regla.Escritorios = seleccion;
+        try { Guardar(); }
+        catch {
+            regla.Escritorios = anteriores;
+            throw;
+        }
+        Aplicar(regla);
+    }
+
+    public void Quitar(Regla regla) {
+        int indice = reglas.IndexOf(regla);
+        if (indice < 0) return;
+        IntPtr h = regla.Ventana;
+        bool seQuitoAnclaje = false;
+        if (h != IntPtr.Zero && Vinculada(h) == regla) {
+            bool? nativa = anclada(h);
+            if (!nativa.HasValue || (nativa.Value && !anclar(h, false)))
+                throw new InvalidOperationException("Windows no pudo quitar el anclaje. Vuelve a intentarlo.");
+            seQuitoAnclaje = nativa.Value;
+        }
+        reglas.RemoveAt(indice);
+        try { Guardar(); }
+        catch {
+            reglas.Insert(indice, regla);
+            if (seQuitoAnclaje) anclar(h, true);
+            throw;
+        }
+        activas.Remove(h);
+    }
+
+    public void Vincular(Regla regla, IntPtr h) {
+        if (!reglas.Contains(regla)) throw new InvalidOperationException("Este anclaje ya se ha quitado.");
+        var ventana = Candidata(h) ? Identificar(h) : null;
+        if (ventana == null || !ventana.Coincide(regla) || Vinculada(h) != null ||
+            Viva(regla))
+            throw new InvalidOperationException("Esta ventana ya no está disponible para el anclaje.");
+        string anterior = regla.Nombre;
+        if (ventana.Nombre.Length > 0) regla.Nombre = ventana.Nombre;
+        try { Guardar(); }
+        catch {
+            regla.Nombre = anterior;
+            throw;
+        }
+        Asociar(regla, h);
+        Aplicar(regla);
+    }
+
+    public Dictionary<IntPtr, string> Candidatas(Regla regla) {
+        var resultado = new Dictionary<IntPtr, string>();
+        Nat.EnumWindows(delegate(IntPtr h, IntPtr l) {
+            if (Vinculada(h) != null || !Candidata(h)) return true;
+            string clase = ClaseVentana(h);
+            if (clase != regla.Clase) return true;
+            var ventana = Identificar(h, clase);
+            if (ventana != null && ventana.Coincide(regla))
+                resultado.Add(h, ventana.Nombre.Length > 0 ? ventana.Nombre : ventana.Clase);
+            return true;
+        }, IntPtr.Zero);
+        var titulos = new List<string>(resultado.Values);
+        foreach (IntPtr h in new List<IntPtr>(resultado.Keys)) {
+            string titulo = resultado[h];
+            if (titulos.FindAll(t => t == titulo).Count < 2) continue;
+            RECT r;
+            if (Nat.GetWindowRect(h, out r)) resultado[h] = titulo + " · posición " + r.Left + ", " + r.Top;
+        }
+        return resultado;
+    }
+
+    bool Candidata(IntPtr h) {
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        return pid != procesoPropio && pid != 0 && Nat.IsWindowVisible(h) &&
+               Nat.GetWindow(h, 4) == IntPtr.Zero && (Nat.GetWindowLong(h, -20) & 0x80) == 0 &&
+               Nat.GetWindowText(h, new StringBuilder(2), 2) > 0;
+    }
+
+    sealed class VentanaRegla {
+        public IntPtr Handle;
+        public string Aplicacion, Clase, Nombre;
+        public bool Nativa;
+
+        public bool Coincide(Regla regla) {
+            return string.Equals(Aplicacion, regla.Aplicacion, StringComparison.OrdinalIgnoreCase) && Clase == regla.Clase;
+        }
+    }
+
+    static string ClaseVentana(IntPtr h) {
+        var clase = new StringBuilder(256);
+        Nat.GetClassName(h, clase, clase.Capacity);
+        return ClaseEstable(clase.ToString());
+    }
+
+    static string ClaseEstable(string clase) {
+        // WinForms incluye el dominio de ejecución y WPF un GUID nuevo por ventana.
+        if (clase.StartsWith("WindowsForms10.", StringComparison.Ordinal)) {
+            int sufijo = clase.IndexOf(".app.", StringComparison.Ordinal);
+            if (sufijo > 0) return clase.Substring(0, sufijo);
+        }
+        if (clase.StartsWith("HwndWrapper[", StringComparison.Ordinal) && clase.EndsWith("]", StringComparison.Ordinal)) {
+            int sufijo = clase.LastIndexOf(';');
+            Guid id;
+            if (sufijo > 0 && Guid.TryParse(clase.Substring(sufijo + 1, clase.Length - sufijo - 2), out id))
+                return clase.Substring(0, sufijo) + "]";
+        }
+        return clase;
+    }
+
+    static VentanaRegla Identificar(IntPtr h, string cn = null) {
+        if (cn == null) cn = ClaseVentana(h);
+        if (cn.Length == 0 || cn == "Shell_TrayWnd" || cn == "Shell_SecondaryTrayWnd" ||
+            cn == "Progman" || cn == "WorkerW") return null;
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        string id = IdVentana(h);
+        if (id == null && cn == "ApplicationFrameWindow") {
+            EnumChildWindows(h, delegate(IntPtr hijo, IntPtr l) {
+                uint pidHijo;
+                GetWindowThreadProcessId(hijo, out pidHijo);
+                if (pidHijo == pid) return true;
+                id = IdProceso(pidHijo, false);
+                return id == null;
+            }, IntPtr.Zero);
+        } else if (id == null) {
+            id = IdProceso(pid, true);
+        }
+        if (id == null) return null;
+        var titulo = new StringBuilder(512);
+        Nat.GetWindowText(h, titulo, titulo.Capacity);
+        return new VentanaRegla { Handle = h, Aplicacion = id, Clase = cn, Nombre = titulo.ToString() };
+    }
+
+    static string IdVentana(IntPtr h) {
+        Guid iid = typeof(IPropiedadesVentana).GUID;
+        IPropiedadesVentana propiedades;
+        if (SHGetPropertyStoreForWindow(h, ref iid, out propiedades) != 0 || propiedades == null) return null;
+        try {
+            var clave = new PropertyKey { Formato = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
+            PropVariant valor;
+            int hr = propiedades.GetValue(ref clave, out valor);
+            try {
+                if (hr == 0 && valor.Tipo == 31 && valor.Texto != IntPtr.Zero) {
+                    string id = Marshal.PtrToStringUni(valor.Texto);
+                    return string.IsNullOrEmpty(id) ? null : "aumid:" + id;
+                }
+                return null;
+            } finally { PropVariantClear(ref valor); }
+        } finally { Marshal.ReleaseComObject(propiedades); }
+    }
+
+    static string IdProceso(uint pid, bool usarExe) {
+        IntPtr proceso = OpenProcess(0x1000, false, pid);
+        if (proceso == IntPtr.Zero) return null;
+        try {
+            int longitud = 0;
+            if (GetApplicationUserModelId(proceso, ref longitud, null) == 122) {
+                var id = new StringBuilder(longitud);
+                if (GetApplicationUserModelId(proceso, ref longitud, id) == 0 && id.Length > 0)
+                    return "aumid:" + id;
+            }
+            if (usarExe) {
+                var exe = new StringBuilder(260);
+                longitud = exe.Capacity;
+                if (QueryFullProcessImageName(proceso, 0, exe, ref longitud)) return "exe:" + exe;
+                if (Marshal.GetLastWin32Error() == 122) {
+                    exe = new StringBuilder(32768);
+                    longitud = exe.Capacity;
+                    if (QueryFullProcessImageName(proceso, 0, exe, ref longitud)) return "exe:" + exe;
+                }
+            }
+            return null;
+        } finally { CloseHandle(proceso); }
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropiedadesVentana {
+        [PreserveSig] int GetCount(out uint cantidad);
+        [PreserveSig] int GetAt(uint indice, out PropertyKey clave);
+        [PreserveSig] int GetValue(ref PropertyKey clave, out PropVariant valor);
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PropertyKey { public Guid Formato; public uint Id; }
+    [StructLayout(LayoutKind.Sequential)] struct PropVariant {
+        public ushort Tipo, Reservado1, Reservado2, Reservado3;
+        public IntPtr Texto, Datos;
+    }
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr h, ref Guid iid, out IPropiedadesVentana propiedades);
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant valor);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Nat.EnumWinProc f, IntPtr l);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acceso, bool heredar, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int GetApplicationUserModelId(IntPtr h, ref int tamano, StringBuilder id);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool QueryFullProcessImageName(IntPtr h, int banderas, StringBuilder exe, ref int tamano);
+}

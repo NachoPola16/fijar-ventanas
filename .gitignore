@@ -1,0 +1,10 @@
+dist/
+*.exe
+*.dll
+*.pdb
+*.log
+*.xml
+*.lnk
+portable.flag
+data/
+.vs/
