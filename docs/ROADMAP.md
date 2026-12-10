@@ -1,19 +1,19 @@
 # Restoring a whole desktop layout
 
-Linde currently remembers **which windows to pin** across restarts. It also keeps the current positions of pinned windows in memory and reapplies them when the same display arrangement returns. The next goal is to recover ordinary application windows after a display disconnect, a remote session or a restart.
+Version 1.2.0 recovers window positions when the same monitors return, for pinned windows or (opt-in) for every window, and can save a layout from the tray menu and restore it after a restart.
 
-| Milestone | What to build | How to tell it works |
-| --- | --- | --- |
-| **1. Save and restore a layout on demand** | Add **Save layout**, **Preview** and **Restore** to the panel. Capture eligible top-level app windows, including unpinned ones. Store monitor identity, DPI, work area, normal placement, maximized state and virtual desktop in a separate, atomically written file. | In a clean session, mix ordinary and pinned windows, move and resize them, restart Linde, and restore. Check monitor, size, desktop and maximized state. The focused window keeps the keyboard. Existing pin rules survive. |
-| **2. Restore automatically when displays change** | Make automatic layout recovery opt-in. Preserve the last stable layout while displays disconnect or change DPI. Match displays by stable identity, even when their coordinates change. Keep windows reachable while a display is away. Support pause and per-app exclusions. | Test external display unplug/replug, mixed DPI, sleep/wake and a remote session with a different resolution. A transient single-screen state must never overwrite the saved two-screen layout. A window deliberately moved after reconnect must stay where the user put it. |
-| **3. Handle app and PC restarts** | Offer per-app placement when a matching window reopens. Match app identity and window class, distinguish multiple windows where possible, and ask before restoring an ambiguous match. Let apps with their own layouts opt out. | Reboot, open apps in a different order, rename a document, open two windows of the same app, and remove a virtual desktop. Confirm the right windows recover their positions and the ambiguous ones wait for a choice. |
+| Still to do | How to tell it works |
+| --- | --- |
+| **Check on real monitors**: unplug and replug, mixed DPI, sleep and wake, and a remote session with another resolution. | A transient single-screen state never overwrites the two-screen positions. |
+| **Match monitors by identity**, not only by their geometry. | Positions survive when Windows gives the same screens other coordinates. |
+| **Place a window when its app reopens**, per app, asking before an ambiguous match. | Reboot, open apps in another order, two windows of one app. |
+| **Preview and per-app exclusions** for the saved layout. | A window deliberately left out stays where it is. |
 
 ## Smaller pending items
 
 - A **Start with Windows** switch in the settings window. Today only the installer sets it.
 - The panel is Spanish only.
 - Error message boxes still use the standard Windows style.
-- Check on the physical monitors: sleep and wake, and a remote session.
 - Publish a GitHub release for 1.1.0. Packages currently come from the Actions artifact.
 
 ## When to switch

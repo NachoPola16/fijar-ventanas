@@ -97,6 +97,19 @@ sealed class Bandeja : IDisposable {
         };
     }
 
+    public void Disposicion(Func<string> guardar, Func<string> restaurar) {
+        int sitio = menu.Items.Count - 1;      // before "Salir"
+        menu.Items.Insert(sitio, new ToolStripMenuItem("Guardar disposición de ventanas", null, delegate { Avisar(guardar); }));
+        menu.Items.Insert(sitio + 1, new ToolStripMenuItem("Restaurar disposición guardada", null, delegate { Avisar(restaurar); }));
+    }
+
+    void Avisar(Func<string> accion) {
+        string mensaje;
+        try { mensaje = accion(); }
+        catch (Exception ex) { mensaje = ex.Message; Principal.Log("Disposición: " + ex.Message); }
+        icono.ShowBalloonTip(3000, "Linde", mensaje, ToolTipIcon.None);
+    }
+
     public void Abrir() {
         if (panel == null || panel.IsDisposed) {
             panel = new PanelAnclajes(gestor, escritorios, ajustes, guardarAjustes);
@@ -123,13 +136,15 @@ sealed class Bandeja : IDisposable {
     }
 }
 
-sealed class PanelAnclajes : Form {
+sealed class PanelAnclajes : VentanaLinde {
     readonly GestorReglas gestor;
     readonly Escritorios escritorios;
     readonly ListBox reglas = new ListaVentanas {
         Dock = DockStyle.Fill, BackColor = TemaLinde.Superficie, BorderStyle = BorderStyle.None,
-        IntegralHeight = false, HorizontalScrollbar = true, AccessibleName = "Ventanas ancladas"
+        IntegralHeight = false, AccessibleName = "Ventanas ancladas"
     };
+    readonly ToolTip rotulo = new ToolTip();
+    int filaRotulo = -1;
     readonly Label estado = new Label {
         AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false, Tag = "secundario", Margin = new Padding(3, 0, 3, 10)
     };
@@ -145,6 +160,7 @@ sealed class PanelAnclajes : Form {
     readonly Button anclar = Boton("&Anclar ventana…", true);
     readonly Button aplicar = Boton("&Guardar cambios", true);
     readonly Button quitar = Boton("&Quitar anclaje");
+    readonly Button renombrar = Boton("&Renombrar…");
     readonly Button vincular = Boton("&Elegir ventana…");
     readonly Timer refresco = new Timer { Interval = 2000 };
     readonly Button configurar = Boton("A&justes…");
@@ -238,6 +254,16 @@ sealed class PanelAnclajes : Form {
             if (seleccion != null) Ejecutar(delegate { gestor.Quitar(seleccion); });
         };
         vincular.Click += delegate { ElegirVentana(false); };
+        renombrar.Click += delegate { Renombrar(); };
+        reglas.DoubleClick += delegate { Renombrar(); };
+        reglas.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.F2) Renombrar(); };
+        reglas.MouseMove += delegate(object sender, MouseEventArgs e) {
+            int fila = reglas.IndexFromPoint(e.Location);
+            if (fila == filaRotulo) return;
+            filaRotulo = fila;
+            var opcion = fila < 0 || fila >= reglas.Items.Count ? null : (Opcion<Regla>)reglas.Items[fila];
+            rotulo.SetToolTip(reglas, opcion == null ? "" : opcion.Valor.Nombre);
+        };
         refresco.Tick += delegate { Refrescar(); };
         Refrescar();
         refresco.Start();
@@ -251,6 +277,7 @@ sealed class PanelAnclajes : Form {
     public void AbrirAjustes() {
         if (ajustando) return;
         ajustando = true;
+        rotulo.Hide(reglas);
         try {
             using (var dialogo = new FormAjustes(ajustes, guardarAjustes)) {
                 dialogo.Icon = Icon;
@@ -262,17 +289,6 @@ sealed class PanelAnclajes : Form {
 
     Label Cabecera(string texto) {
         return new Label { Text = texto, AutoSize = true, Font = subtitulo, Margin = new Padding(3, 2, 3, 9) };
-    }
-
-    protected override void OnHandleCreated(EventArgs e) {
-        base.OnHandleCreated(e);
-        TemaLinde.Ventana(this);
-    }
-
-    protected override void OnSystemColorsChanged(EventArgs e) {
-        base.OnSystemColorsChanged(e);
-        TemaLinde.Pintar(this);
-        if (IsHandleCreated) TemaLinde.Ventana(this);
     }
 
     TableLayoutPanel DisposicionDetalle() {
@@ -288,6 +304,7 @@ sealed class PanelAnclajes : Form {
         detalle.Controls.Add(lista, 0, 3);
         var acciones = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
         acciones.Controls.Add(aplicar);
+        acciones.Controls.Add(renombrar);
         acciones.Controls.Add(quitar);
         detalle.Controls.Add(acciones, 0, 4);
         return detalle;
@@ -312,13 +329,8 @@ sealed class PanelAnclajes : Form {
             reglas.BeginUpdate();
             try {
                 reglas.Items.Clear();
-                int ancho = 0;
-                foreach (var regla in filas) {
-                    string etiqueta = Etiqueta(regla);
-                    reglas.Items.Add(new Opcion<Regla>(regla, etiqueta));
-                    ancho = Math.Max(ancho, TextRenderer.MeasureText(etiqueta, reglas.Font).Width);
-                }
-                reglas.HorizontalExtent = ancho + 22;
+                foreach (var regla in filas) reglas.Items.Add(new Opcion<Regla>(regla, Etiqueta(regla)));
+                filaRotulo = -1;
                 if (!filas.Contains(seleccion)) seleccion = filas.Count == 0 ? null : filas[0];
                 reglas.SelectedIndex = seleccion == null ? -1 : filas.IndexOf(seleccion);
             } finally {
@@ -337,7 +349,8 @@ sealed class PanelAnclajes : Form {
     }
 
     static string Etiqueta(Regla regla) {
-        return regla.Ventana == IntPtr.Zero ? regla.Nombre + " (pendiente)" : regla.Nombre;
+        string nombre = string.IsNullOrEmpty(regla.Alias) ? regla.Nombre : regla.Alias;
+        return regla.Ventana == IntPtr.Zero ? nombre + " (pendiente)" : nombre;
     }
 
     bool MismosEscritorios(Dictionary<Guid, string> nuevos) {
@@ -387,6 +400,7 @@ sealed class PanelAnclajes : Form {
         todos.Enabled = hayRegla;
         lista.Enabled = hayRegla && !todos.Checked && listaDisponible;
         quitar.Enabled = hayRegla;
+        renombrar.Enabled = hayRegla;
         vincular.Visible = pendiente;
         vacio.Visible = !hayRegla;
         reglas.Visible = hayRegla;
@@ -435,7 +449,7 @@ sealed class PanelAnclajes : Form {
                 ActualizarControles();
                 return;
             }
-            using (var dialogo = new Form { Text = nueva ? "Anclar ventana" : "Elegir ventana", StartPosition = FormStartPosition.CenterParent,
+            using (var dialogo = new VentanaLinde { Text = nueva ? "Anclar ventana" : "Elegir ventana", StartPosition = FormStartPosition.CenterParent,
                 ClientSize = new Size(520, 325), MinimumSize = new Size(400, 240), ShowInTaskbar = false,
                 AutoScaleMode = AutoScaleMode.Dpi, Font = cuerpoTexto, Icon = Icon }) {
                 var opciones = new ListaVentanas {
@@ -467,7 +481,6 @@ sealed class PanelAnclajes : Form {
                 contenido.Controls.Add(acciones, 0, 2);
                 dialogo.Controls.Add(contenido);
                 TemaLinde.Pintar(dialogo);
-                TemaLinde.Ventana(dialogo);
                 dialogo.ActiveControl = opciones;
                 opciones.DoubleClick += delegate { if (opciones.SelectedIndex >= 0) dialogo.DialogResult = DialogResult.OK; };
                 if (dialogo.ShowDialog(this) != DialogResult.OK) return;
@@ -484,6 +497,39 @@ sealed class PanelAnclajes : Form {
         finally { if (nueva) gestor.CerrarSelectorAnclaje(); }
     }
 
+    void Renombrar() {
+        var regla = seleccion;
+        if (regla == null) return;
+        rotulo.Hide(reglas);
+        using (var dialogo = new VentanaLinde { Text = "Renombrar", StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(460, 170), ShowInTaskbar = false, MaximizeBox = false, MinimizeBox = false,
+            FormBorderStyle = FormBorderStyle.FixedDialog, AutoScaleMode = AutoScaleMode.Dpi, Font = cuerpoTexto, Icon = Icon }) {
+            var nombre = new TextBox { Dock = DockStyle.Fill, Text = regla.Alias ?? "", MaxLength = 80,
+                BorderStyle = BorderStyle.FixedSingle, AccessibleName = "Nombre en Linde" };
+            var aceptar = Boton("&Guardar", true);
+            aceptar.DialogResult = DialogResult.OK;
+            var cancelar = Boton("&Cancelar");
+            cancelar.DialogResult = DialogResult.Cancel;
+            var acciones = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft, Margin = new Padding(0, 10, 0, 0) };
+            acciones.Controls.Add(cancelar);
+            acciones.Controls.Add(aceptar);
+            var contenido = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(16, 12, 16, 12) };
+            contenido.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            contenido.Controls.Add(new Label { Text = "Nombre (vacío: el título de la ventana)", AutoSize = true, Tag = "secundario" }, 0, 0);
+            contenido.Controls.Add(nombre, 0, 1);
+            contenido.Controls.Add(acciones, 0, 2);
+            dialogo.Controls.Add(contenido);
+            dialogo.AcceptButton = aceptar;
+            dialogo.CancelButton = cancelar;
+            TemaLinde.Pintar(dialogo);
+            nombre.BackColor = TemaLinde.Superficie;
+            dialogo.ActiveControl = nombre;
+            if (dialogo.ShowDialog(this) != DialogResult.OK) return;
+            Ejecutar(delegate { gestor.Renombrar(regla, nombre.Text); });
+        }
+    }
+
     void Ejecutar(Action accion) {
         try {
             avisoSelector = null;
@@ -498,7 +544,7 @@ sealed class PanelAnclajes : Form {
     }
 
     protected override void Dispose(bool disposing) {
-        if (disposing) refresco.Dispose();
+        if (disposing) { refresco.Dispose(); rotulo.Dispose(); }
         base.Dispose(disposing);
         if (disposing) {
             titulo.Dispose();

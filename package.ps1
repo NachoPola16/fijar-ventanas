@@ -23,10 +23,10 @@ if (!$InnoSetupCompiler -or !(Test-Path -LiteralPath $InnoSetupCompiler -PathTyp
     throw 'Install Inno Setup 6 or 7, or pass its ISCC.exe path with -InnoSetupCompiler.'
 }
 $InnoSetupCompiler = (Resolve-Path -LiteralPath $InnoSetupCompiler).Path
-$stage = Join-Path ([IO.Path]::GetTempPath()) ('fijar-package-' + [Guid]::NewGuid().ToString('N'))
+$stage = Join-Path ([IO.Path]::GetTempPath()) ('linde-package-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
-    & (Join-Path $PSScriptRoot 'fijar-ventanas\build.ps1') -Destino $stage
+    & (Join-Path $PSScriptRoot 'linde\build.ps1') -Destino $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $stage
     $imageDir = Join-Path $stage 'docs\images'
     New-Item -ItemType Directory -Force $imageDir | Out-Null
@@ -40,7 +40,7 @@ try {
 
     $setup = Join-Path $stage 'Linde-Setup-x64.exe'
     $portable = Join-Path $stage 'Linde-Portable-x64.zip'
-    New-Item -ItemType File -Path (Join-Path $stage 'fijar-ventanas\portable.flag') | Out-Null
+    New-Item -ItemType File -Path (Join-Path $stage 'linde\portable.flag') | Out-Null
     $payload = Get-ChildItem -LiteralPath $stage | Where-Object FullName -ne $setup
     Compress-Archive -LiteralPath $payload.FullName -DestinationPath $portable -CompressionLevel Optimal
 
@@ -49,7 +49,7 @@ try {
     Get-Item -LiteralPath (Join-Path $OutputDirectory 'Linde-Setup-x64.exe'), (Join-Path $OutputDirectory 'Linde-Portable-x64.zip')
 } finally {
     $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
-    if ((Split-Path -Parent $resolvedStage) -eq (Get-Item ([IO.Path]::GetTempPath())).FullName.TrimEnd('\') -and (Split-Path -Leaf $resolvedStage) -like 'fijar-package-*') {
+    if ((Split-Path -Parent $resolvedStage) -eq (Get-Item ([IO.Path]::GetTempPath())).FullName.TrimEnd('\') -and (Split-Path -Leaf $resolvedStage) -like 'linde-package-*') {
         Remove-Item -LiteralPath $resolvedStage -Recurse -Force
     }
 }

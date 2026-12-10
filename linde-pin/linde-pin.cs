@@ -1,8 +1,8 @@
 // Alterna anclar/desanclar a todos los escritorios la ventana activa (o la que contenga el título dado).
-// Uso: pin-ventana.exe                    -> alterna la ventana en primer plano
-//      pin-ventana.exe "titulo"           -> alterna la primera ventana visible cuyo título contenga el texto
-//      pin-ventana.exe --estado ["titulo"] -> solo consulta: código 10 = anclada, 11 = no anclada
-// Compilar: csc /target:winexe /out:pin-ventana.exe pin-ventana.cs
+// Uso: linde-pin.exe                    -> alterna la ventana en primer plano
+//      linde-pin.exe "titulo"           -> alterna la primera ventana visible cuyo título contenga el texto
+//      linde-pin.exe --estado ["titulo"] -> solo consulta: código 10 = anclada, 11 = no anclada
+// Compilar: csc /target:winexe /out:linde-pin.exe linde-pin.cs
 using System; using System.Runtime.InteropServices; using System.Text;
 
 static class P {
@@ -31,10 +31,10 @@ static class P {
   [DllImport("user32.dll")] static extern bool PeekMessage(out Mensaje msg, IntPtr hwnd, uint min, uint max, uint flags);
 
   static IntPtr Residente() {
-    const string title = "FijarVentanasOculta";
+    const string title = "LindeOculta";
     var resident = FindWindow(null, title);
     if (resident != IntPtr.Zero) return resident;
-    var exe = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\fijar-ventanas\fijar-ventanas.exe");
+    var exe = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\linde\linde.exe");
     if (!System.IO.File.Exists(exe)) return IntPtr.Zero;
     using (System.Diagnostics.Process.Start(exe, "--bandeja")) {
       for (int i = 0; i < 50; i++) {
@@ -63,9 +63,9 @@ static class P {
     try {
       var resident = Residente();
       if (resident == IntPtr.Zero) return 3;
-      uint msg = RegisterWindowMessage(soloEstado ? "FijarVentanas.Consultar.v1" :
-                                       atajo ? "FijarVentanas.Atajo.v1" : "FijarVentanas.Alternar.v2");
-      uint respuesta = RegisterWindowMessage("FijarVentanas.Respuesta.v1");
+      uint msg = RegisterWindowMessage(soloEstado ? "Linde.Consultar.v1" :
+                                       atajo ? "Linde.Atajo.v1" : "Linde.Alternar.v2");
+      uint respuesta = RegisterWindowMessage("Linde.Respuesta.v1");
       Mensaje recibido;
       // Crear la cola antes de enviar: el residente responde desde su bucle normal de COM/WinForms.
       PeekMessage(out recibido, IntPtr.Zero, respuesta, respuesta, 0);

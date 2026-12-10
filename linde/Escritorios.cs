@@ -59,6 +59,7 @@ sealed class Escritorios : IDisposable {
     readonly IntPtr hook;
     readonly Dictionary<Guid, List<IntPtr>> orden = new Dictionary<Guid, List<IntPtr>>();
     Guid enPantalla, actualCache;
+    bool segundaPasada;
     DateTime leerActual, restaurarDesde, reintentarCom, proximaCaptura;
     bool congelado, pendiente, leyendoOrden, procesandoFoco;
     HashSet<IntPtr> gestionadas = new HashSet<IntPtr>();
@@ -118,7 +119,7 @@ sealed class Escritorios : IDisposable {
 
     public Guid Actual() {
         if (DateTime.UtcNow < leerActual) return actualCache;
-        leerActual = DateTime.UtcNow.AddMilliseconds(80);
+        leerActual = DateTime.UtcNow.AddMilliseconds(20);
         IDesktop desktop = null;
         try {
             if (!Conectar()) return Guid.Empty;
@@ -170,7 +171,36 @@ sealed class Escritorios : IDisposable {
         return codigo == 0x80010108 || codigo == 0x800706BA || codigo == 0x800706BE || codigo == 0x80010012;
     }
 
-    public bool Situar(IntPtr hwnd, List<Guid> permitidos) {
+    // The desktop next to the current one (-1 left, 1 right), in Task View order.
+    public Guid Vecino(int direccion) {
+        leerActual = DateTime.MinValue;
+        var ids = new List<Guid>(Lista().Keys);
+        int indice = ids.IndexOf(Actual()) + direccion;
+        return indice >= 0 && indice < ids.Count && indice - direccion >= 0 ? ids[indice] : Guid.Empty;
+    }
+
+    public bool Mover(IntPtr hwnd, Guid destino) {
+        if (destino == Guid.Empty || !Conectar()) return false;
+        Guid origen;
+        if (publico.GetWindowDesktopId(hwnd, out origen) == 0 && origen == destino) return true;
+        IDesktop desktop = null;
+        IntPtr vista = IntPtr.Zero;
+        try {
+            desktop = interno.FindDesktop(ref destino);
+            if (vistas.GetViewForHwnd(hwnd, out vista) != 0 || vista == IntPtr.Zero) return false;
+            interno.MoveViewToDesktop(vista, desktop);
+            return true;
+        } catch (COMException ex) {
+            if (ConexionPerdida(ex.ErrorCode)) Fallo(ex);
+            return false;
+        } finally {
+            if (vista != IntPtr.Zero) Marshal.Release(vista);
+            Liberar(desktop);
+        }
+    }
+
+    // Keeps the window on an allowed desktop. "preferido" is where it goes when the current one is not allowed.
+    public bool Situar(IntPtr hwnd, List<Guid> permitidos, Guid preferido = default(Guid)) {
         var actual = Actual();
         if (actual == Guid.Empty || !Conectar()) return false;
         IDesktop desktop = null;
@@ -181,7 +211,10 @@ sealed class Escritorios : IDisposable {
             if (ConexionPerdida(hr)) Marshal.ThrowExceptionForHR(hr);
             if (hr != 0) return false;
             var destino = permitidos.Contains(actual) ? actual : origen;
-            if (destino == origen && permitidos.Contains(origen)) return true;
+            if (destino == origen && permitidos.Contains(origen) &&
+                (permitidos.Contains(actual) || preferido == Guid.Empty || origen == preferido)) return true;
+            if (!permitidos.Contains(actual) && permitidos.Contains(preferido) && Lista().ContainsKey(preferido))
+                return Mover(hwnd, preferido);
             if (destino == actual && permitidos.Contains(actual)) desktop = interno.FindDesktop(ref destino);
             else {
                 var disponibles = Lista();
@@ -250,6 +283,9 @@ sealed class Escritorios : IDisposable {
         if (pendiente) {
             if (DateTime.UtcNow < restaurarDesde) return;
             RestaurarOrden(managed);
+            // Windows can still reorder just after the animation: check once more.
+            segundaPasada = !segundaPasada;
+            if (segundaPasada) { restaurarDesde = DateTime.UtcNow.AddMilliseconds(300); return; }
             pendiente = false;
             proximaCaptura = DateTime.MinValue;
         }
@@ -262,6 +298,7 @@ sealed class Escritorios : IDisposable {
         if (ahora != enPantalla) {
             enPantalla = ahora;
             pendiente = true;
+            segundaPasada = false;
             restaurarDesde = DateTime.UtcNow.AddMilliseconds(150);
         }
         return true;

@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyProduct("Linde")]
 [assembly: System.Reflection.AssemblyTitle("Linde")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
 
 [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IServiceProv { [PreserveSig] int QueryService(ref Guid s, ref Guid r, [MarshalAs(UnmanagedType.Interface)] out object o); }
@@ -55,24 +55,26 @@ static class Nat {
     [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] internal static extern IntPtr RegisterPowerSettingNotification(IntPtr h, ref Guid g, int flags);
     [DllImport("wtsapi32.dll")] internal static extern bool WTSRegisterSessionNotification(IntPtr h, int flags);
+    [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
 }
 
-class Snap { public int L, T, W, H; public bool Zoomed; public WINDOWPLACEMENT Wp; public string Title; }
-
 class Principal : Form {
-    const string TituloOculta = "FijarVentanasOculta";
+    const string TituloOculta = "LindeOculta";
     const uint WM_HOTKEY = 0x312, WM_DISPLAYCHANGE = 0x7E, WM_POWERBROADCAST = 0x218, WM_WTSSESSION_CHANGE = 0x2B1, WM_APP = 0x8000;
     const int IdAtajo = 1;
     const uint ModAlt = 1, ModWin = 8, ModSinRepetir = 0x4000;
-    static readonly uint MsgAbrirPanel = Nat.RegisterWindowMessage("FijarVentanas.AbrirPanel.v1");
+    static readonly uint MsgAbrirPanel = Nat.RegisterWindowMessage("Linde.AbrirPanel.v1");
     static readonly Guid GUID_DISPLAY_STATE = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");
     static readonly int[] Pasadas = { 2000, 5000, 10000, 20000 };   // ms tras el evento en los que se recoloca
 
     IAppViewColl views; IPinnedApps pins;
-    bool comFallo = false;   // un ciclo con el COM roto (p. ej. el Explorador se reinicio): no se olvida nada
     readonly uint msgTaskbarCreated = Nat.RegisterWindowMessage("TaskbarCreated");
-    readonly Dictionary<string, Dictionary<long, Snap>> snaps = new Dictionary<string, Dictionary<long, Snap>>();
+    readonly Disposicion disposicion = new Disposicion();
+    readonly System.Windows.Forms.Timer vigia = new System.Windows.Forms.Timer();
+    AtajoEscritorios atajoEscritorios;
+    Guid escritorioVisto;
+    volatile bool hayLimitadas;     // read from the keyboard hook thread
     readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
     string firmaVista = ""; DateTime firmaDesde = DateTime.Now;
     bool congelado = false;
@@ -85,11 +87,11 @@ class Principal : Form {
     IntPtr ventanaUltimoAtajo;
     int instanteUltimoAtajo;
     bool ultimoAtajoWin32;
-    readonly uint msgAtajo = Nat.RegisterWindowMessage("FijarVentanas.Atajo.v1");
-    readonly uint msgAnterior = Nat.RegisterWindowMessage("FijarVentanas.Alternar.v1");
-    readonly uint msgAnclar = Nat.RegisterWindowMessage("FijarVentanas.Alternar.v2");
-    readonly uint msgConsultar = Nat.RegisterWindowMessage("FijarVentanas.Consultar.v1");
-    readonly uint msgRespuesta = Nat.RegisterWindowMessage("FijarVentanas.Respuesta.v1");
+    readonly uint msgAtajo = Nat.RegisterWindowMessage("Linde.Atajo.v1");
+    readonly uint msgAnterior = Nat.RegisterWindowMessage("Linde.Alternar.v1");
+    readonly uint msgAnclar = Nat.RegisterWindowMessage("Linde.Alternar.v2");
+    readonly uint msgConsultar = Nat.RegisterWindowMessage("Linde.Consultar.v1");
+    readonly uint msgRespuesta = Nat.RegisterWindowMessage("Linde.Respuesta.v1");
     readonly DateTime inicio = DateTime.Now;
     int pasadaSiguiente = -1; DateTime eventoEn = DateTime.MinValue; string motivo = "";
     static readonly string LogPath = Rutas.Log;
@@ -112,8 +114,12 @@ class Principal : Form {
         gestor = new GestorReglas(escritorios, ConsultarAnclaje, CambiarAnclaje);
         ajustes = Ajustes.Cargar(Rutas.Ajustes);
         bandeja = new Bandeja(gestor, escritorios, ajustes, GuardarAjustes);
+        bandeja.Disposicion(GuardarDisposicion, RestaurarDisposicion);
         AplicarAjustes();
         tick.Interval = 250; tick.Tick += delegate { Ciclo(); }; tick.Start();
+        // Reacts to a desktop change made with the mouse, Task View or a gesture without waiting for the next pass.
+        vigia.Interval = 30; vigia.Tick += delegate { Vigilar(); }; vigia.Start();
+        atajoEscritorios = new AtajoEscritorios(InterceptarCambio);
         Log("Arrancado. Monitores: " + Firma() + ". COM " + (pins != null ? "ok" : "NO disponible"));
     }
     void GuardarAjustes(Ajustes nuevos) {
@@ -121,6 +127,7 @@ class Principal : Form {
         ajustes.Atajo = nuevos.Atajo;
         ajustes.Orden = nuevos.Orden;
         ajustes.Monitores = nuevos.Monitores;
+        ajustes.Todas = nuevos.Todas;
         AplicarAjustes();
     }
 
@@ -131,7 +138,7 @@ class Principal : Form {
             atajoRegistrado = Nat.RegisterHotKey(Handle, IdAtajo, ModWin | ModAlt | ModSinRepetir, (uint)Keys.A);
             if (!atajoRegistrado)
                 Log("Win+Alt+A no disponible para el registro global (Win32 " + Marshal.GetLastWin32Error() +
-                    "). El cliente pin-ventana sigue disponible para asignarlo externamente.");
+                    "). El cliente linde-pin sigue disponible para asignarlo externamente.");
         } else if (!ajustes.Atajo && atajoRegistrado) {
             Nat.UnregisterHotKey(Handle, IdAtajo);
             atajoRegistrado = false;
@@ -164,8 +171,8 @@ class Principal : Form {
                     if (hr >= 0) return nuevo;
                 }
             }
-            if (ComMuerto(hr)) { pins = null; comFallo = true; }
-        } catch (COMException) { pins = null; comFallo = true; }
+            if (ComMuerto(hr)) { pins = null; }
+        } catch (COMException) { pins = null; }
         finally { if (view != IntPtr.Zero) Marshal.Release(view); }
         return null;
     }
@@ -176,6 +183,9 @@ class Principal : Form {
         if (disposing) {
             if (atajoRegistrado && IsHandleCreated) Nat.UnregisterHotKey(Handle, IdAtajo);
             tick.Dispose();
+            vigia.Dispose();
+            if (atajoEscritorios != null) atajoEscritorios.Dispose();
+            if (gestor != null) gestor.Soltar();
             if (bandeja != null) bandeja.Dispose();
             if (escritorios != null) escritorios.Dispose();
         }
@@ -191,22 +201,38 @@ class Principal : Form {
         return string.Join(";", l.ToArray());
     }
 
-    static bool Candidata(IntPtr h) {
-        if (!Nat.IsWindowVisible(h) || Nat.GetWindow(h, 4) != IntPtr.Zero) return false;
-        if ((Nat.GetWindowLong(h, -20) & 0x80) != 0) return false;
-        int cloaked; Nat.DwmGetWindowAttribute(h, 14, out cloaked, 4); if (cloaked != 0) return false;
-        var c = new StringBuilder(64); Nat.GetClassName(h, c, 64); string cn = c.ToString();
-        if (cn == "Shell_TrayWnd" || cn == "Shell_SecondaryTrayWnd" || cn == "Progman" || cn == "WorkerW") return false;
-        var t = new StringBuilder(8); if (Nat.GetWindowText(h, t, 8) == 0) return false;
+    bool InterceptarCambio(int direccion) {
+        if (!hayLimitadas) return false;
+        BeginInvoke(new Action(delegate {
+            try { gestor.Anticipar(escritorios.Vecino(direccion)); }
+            catch (Exception ex) { Log("Error al anticipar el cambio de escritorio: " + ex.Message); }
+            finally { AtajoEscritorios.Reenviar(direccion); }
+        }));
         return true;
     }
-    static string Titulo(IntPtr h) { var t = new StringBuilder(80); Nat.GetWindowText(h, t, 80); return t.ToString(); }
+
+    void Vigilar() {
+        try {
+            if (!gestor.HayLimitadas) return;
+            Guid actual = escritorios.Actual();
+            if (actual == Guid.Empty || actual == escritorioVisto) return;
+            escritorioVisto = actual;
+            gestor.Reaplicar();
+        } catch (Exception ex) { Log("Error al seguir el escritorio: " + ex.Message); }
+    }
+
+    // Which windows have their position recorded and recovered.
+    Func<IntPtr, bool> Seguidas() {
+        if (ajustes.Todas) return delegate { return true; };
+        var activas = gestor.Activas;
+        return activas.Contains;
+    }
 
     void Ciclo() {
         try {
-            if (!apagadas) gestor.Ciclo();
-            var activas = gestor.Activas;
-            escritorios.Ciclo(activas, congelado);
+            gestor.Ciclo();
+            hayLimitadas = gestor.HayLimitadas;
+            escritorios.Ciclo(gestor.Activas, congelado);
             // 1) secuencia de recolocacion tras un evento
             if (pasadaSiguiente >= 0) {
                 if ((DateTime.Now - eventoEn).TotalMilliseconds >= Pasadas[pasadaSiguiente]) {
@@ -221,72 +247,32 @@ class Principal : Form {
             // 2) apuntar posiciones (cada 2 s aprox: este timer va a 0,25 s)
             if (++cuenta % 8 != 0) return;
             if (congelado) return;
-            if (pins == null) { InitCom(); if (pins == null) return; }
             string firma = Firma();
             if (firma != firmaVista) { firmaVista = firma; firmaDesde = DateTime.Now; Log("Monitores: " + firma); }
             if ((DateTime.Now - firmaDesde).TotalSeconds < 5) return;   // la configuracion acaba de cambiar: esperar
-            Dictionary<long, Snap> d;
-            if (!snaps.TryGetValue(firma, out d)) { d = new Dictionary<long, Snap>(); snaps[firma] = d; }
-            var vivas = new HashSet<long>(); comFallo = false;
-            Nat.EnumWindows(delegate (IntPtr h, IntPtr l) {
-                if (!Candidata(h) || Nat.IsIconic(h) || !activas.Contains(h)) return true;
-                RECT r; if (!Nat.GetWindowRect(h, out r)) return true;
-                int w = r.Right - r.Left, hh = r.Bottom - r.Top; if (w <= 0 || hh <= 0) return true;
-                long k = h.ToInt64(); vivas.Add(k);
-                Snap s; bool nueva = !d.TryGetValue(k, out s); if (nueva) { s = new Snap(); d[k] = s; }
-                bool zoomed = Nat.IsZoomed(h);
-                if (nueva || s.L != r.Left || s.T != r.Top || s.W != w || s.H != hh || s.Zoomed != zoomed) {
-                    s.L = r.Left; s.T = r.Top; s.W = w; s.H = hh; s.Zoomed = zoomed; s.Title = Titulo(h);
-                    s.Wp = new WINDOWPLACEMENT(); s.Wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)); Nat.GetWindowPlacement(h, ref s.Wp);
-                    if (nueva) Log("Anclada, se apunta: '" + s.Title + "' en " + r.Left + "," + r.Top + " " + w + "x" + hh);
-                }
-                return true;
-            }, IntPtr.Zero);
-            if (comFallo) { Log("COM sin respuesta (Explorador reiniciado?): no se olvida nada, se reintenta"); return; }
-            // las que ya no estan ancladas (o cerradas) se olvidan en todas las configuraciones.
-            // Una ventana anclada que solo esta oculta, minimizada o sin titulo un momento NO se olvida (perderia su sitio bueno)
-            foreach (var par in snaps) {
-                var olvidar = new List<long>();
-                foreach (var k in par.Value.Keys) {
-                    if (vivas.Contains(k)) continue;
-                    var hk = new IntPtr(k);
-                    if (!Nat.IsWindow(hk)) olvidar.Add(k);
-                    else if (par.Key == firma && !activas.Contains(hk) && ConsultarAnclaje(hk) == false && !comFallo) olvidar.Add(k);
-                }
-                foreach (var k in olvidar) { Log("Ya no anclada o cerrada, se olvida: '" + par.Value[k].Title + "'"); par.Value.Remove(k); }
-            }
+            disposicion.Apuntar(firma, Seguidas());
         } catch (Exception ex) { Log("Error en el ciclo: " + ex.Message); }
     }
     int cuenta = 0;
 
     void Restaurar(string porque) {
         string firma = Firma();
-        Dictionary<long, Snap> d;
-        if (!snaps.TryGetValue(firma, out d) || d.Count == 0) { Log("[" + porque + "] sin posiciones guardadas para estos monitores: " + firma); return; }
-        if (pins == null) InitCom();
-        var activas = gestor.Activas;
-        int movidas = 0;
-        foreach (var k in new List<long>(d.Keys)) {
-            var h = new IntPtr(k); var s = d[k];
-            if (!Nat.IsWindow(h)) { d.Remove(k); continue; }
-            if (!activas.Contains(h) || !escritorios.EnActual(h)) continue;
-            if (Nat.IsIconic(h)) continue;
-            RECT r; if (!Nat.GetWindowRect(h, out r)) continue;
-            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
-            bool zoomed = Nat.IsZoomed(h);
-            if (s.Zoomed) {
-                if (zoomed && Math.Abs(r.Left - s.L) + Math.Abs(r.Top - s.T) <= 4) continue;
-                var wp = s.Wp; Nat.SetWindowPlacement(h, ref wp);
-            } else {
-                if (!zoomed && Math.Abs(r.Left - s.L) + Math.Abs(r.Top - s.T) + Math.Abs(w - s.W) + Math.Abs(hh - s.H) <= 4) continue;
-                if (zoomed) Nat.ShowWindow(h, 4);   // SW_SHOWNOACTIVATE
-                Nat.SetWindowPos(h, IntPtr.Zero, s.L, s.T, s.W, s.H, 0x0004 | 0x0010);   // sin cambiar el orden ni activar
-            }
-            movidas++;
-            Log("[" + porque + "] recoloca '" + s.Title + "': " + r.Left + "," + r.Top + " " + w + "x" + hh + " -> " + s.L + "," + s.T + " " + s.W + "x" + s.H);
-        }
-        if (movidas == 0) Log("[" + porque + "] todo en su sitio (" + d.Count + " ancladas)");
-        escritorios.RestaurarOrden(activas);
+        int movidas = disposicion.Restaurar(firma, Seguidas(), porque);
+        if (movidas < 0) { Log("[" + porque + "] sin posiciones guardadas para estos monitores: " + firma); return; }
+        if (movidas == 0) Log("[" + porque + "] todo en su sitio");
+        escritorios.RestaurarOrden(gestor.Activas);
+    }
+
+    public string GuardarDisposicion() {
+        int total = disposicion.Guardar(Rutas.Disposicion, Firma());
+        Log("Disposicion guardada: " + total + " ventanas.");
+        return "Disposición guardada: " + total + " ventanas.";
+    }
+
+    public string RestaurarDisposicion() {
+        int movidas = disposicion.RestaurarGuardada(Rutas.Disposicion, Firma());
+        Log("Disposicion restaurada: " + movidas + " ventanas movidas.");
+        return movidas < 0 ? "No hay una disposición guardada para estos monitores." : "Ventanas recolocadas: " + movidas + ".";
     }
 
     void Evento(string porque, bool encender) {
@@ -300,7 +286,7 @@ class Principal : Form {
     }
 
     int AlternarConAtajo(IntPtr h, bool win32) {
-        // Also covers the pin-ventana client when Win+Alt+A is mapped externally.
+        // Also covers the linde-pin client when Win+Alt+A is mapped externally.
         if (!ajustes.Atajo) return 0;
         int ahora = Environment.TickCount;
         int transcurrido = unchecked(ahora - instanteUltimoAtajo);
@@ -347,7 +333,8 @@ class Principal : Form {
                     int estado = Marshal.ReadByte(m.LParam, 20);   // 0 apagada, 1 encendida, 2 atenuada
                     if (estado == 0) Evento("pantallas apagadas", false);
                     // Windows manda un aviso inicial al registrarse: no cuenta como despertar
-                    else if (estado == 1 && (DateTime.Now - inicio).TotalSeconds > 5) Evento("pantallas encendidas", true);
+                    // 2 (atenuada) tambien significa que hay imagen: sin esto la marca de apagadas podia quedarse puesta
+                    else if ((estado == 1 || estado == 2 && apagadas) && (DateTime.Now - inicio).TotalSeconds > 5) Evento("pantallas encendidas", true);
                 }
             }
             else if (m.Msg == WM_APP + 1) Evento("simulacion: apagar", false);
@@ -397,6 +384,14 @@ class Principal : Form {
         return false;
     }
 
+    // The resident of the previous name must leave before this one registers the shortcut and the pins.
+    static void CerrarVersionAnterior() {
+        IntPtr anterior = Nat.FindWindow(null, "FijarVentanasOculta");
+        if (anterior == IntPtr.Zero) return;
+        Nat.PostMessage(anterior, WM_APP + 3, IntPtr.Zero, IntPtr.Zero);
+        for (int i = 0; i < 60 && Nat.IsWindow(anterior); i++) Thread.Sleep(50);
+    }
+
     [STAThread]
     static int Main(string[] a) {
         try { Nat.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (Exception) { }
@@ -412,8 +407,9 @@ class Principal : Form {
         }
         if (opcion != "--panel" && opcion != "--bandeja") return 3;
 
+        CerrarVersionAnterior();
         bool nuevo;
-        using (var mutex = new Mutex(true, "Local\\FijarVentanas", out nuevo)) {
+        using (var mutex = new Mutex(true, "Local\\Linde", out nuevo)) {
             if (!nuevo) return opcion == "--bandeja" || AbrirEnInstanciaExistente() ? 0 : 1;
             try { if (File.Exists(LogPath) && new FileInfo(LogPath).Length > 300000) File.Delete(LogPath); } catch (Exception) { }
             Application.EnableVisualStyles();

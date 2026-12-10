@@ -8,11 +8,13 @@ using System.Xml;
 
 sealed class Regla {
     public string Nombre { get; internal set; }
+    public string Alias { get; internal set; }         // name chosen by the user, if any
     public List<Guid> Escritorios { get; internal set; }
     public IntPtr Ventana { get; internal set; }
     public string Estado { get; internal set; }
     internal string Aplicacion, Clase;
     internal uint Proceso;
+    internal Guid Ultimo;                              // last allowed desktop visited
 }
 
 sealed class GestorReglas {
@@ -25,6 +27,13 @@ sealed class GestorReglas {
     readonly List<Regla> reglas = new List<Regla>();
     readonly Dictionary<IntPtr, VentanaRegla> candidatasAnclaje = new Dictionary<IntPtr, VentanaRegla>();
     string marcaSelector;
+    // Set on a window that Linde pinned only while an allowed desktop is on screen.
+    const string MarcaPin = "Linde.Pin";
+    Guid previsto;                 // desktop about to be shown
+    DateTime previstoHasta;
+    readonly HashSet<IntPtr> sueltas = new HashSet<IntPtr>();   // pinned by Windows, without a bound rule
+    bool nombresCambiados, falloGuardado;
+    DateTime guardarNombres;
     DateTime examinarDeNuevo;
     Exception errorCarga;
 
@@ -58,6 +67,7 @@ sealed class GestorReglas {
                 Aplicacion = nodo.GetAttribute("aplicacion"),
                 Clase = ClaseEstable(nodo.GetAttribute("clase")),
                 Nombre = nodo.GetAttribute("nombre"),
+                Alias = nodo.GetAttribute("alias"),
                 Estado = "Esperando a la aplicación",
                 Escritorios = new List<Guid>()
             };
@@ -88,6 +98,7 @@ sealed class GestorReglas {
                         xml.WriteAttributeString("aplicacion", regla.Aplicacion);
                         xml.WriteAttributeString("clase", regla.Clase);
                         xml.WriteAttributeString("nombre", regla.Nombre);
+                        if (!string.IsNullOrEmpty(regla.Alias)) xml.WriteAttributeString("alias", regla.Alias);
                         foreach (Guid id in regla.Escritorios) xml.WriteElementString("escritorio", id.ToString());
                         xml.WriteEndElement();
                     }
@@ -128,18 +139,36 @@ sealed class GestorReglas {
             return;
         }
         if (regla.Escritorios.Count == 0) {
+            RemoveProp(h, MarcaPin);
             regla.Estado = nativa.Value || anclar(h, true) ? "Anclada" : "Pendiente de anclar";
             return;
         }
-        if (escritorios.Actual() == Guid.Empty) {
+        Guid real = escritorios.Actual();
+        if (real == Guid.Empty) {
             regla.Estado = "Escritorios no disponibles";
+            return;
+        }
+        Guid destino = DateTime.UtcNow < previstoHasta ? previsto : real;
+        bool aqui = regla.Escritorios.Contains(real), alli = regla.Escritorios.Contains(destino);
+        if (aqui && alli) {
+            // Pinned for as long as an allowed desktop is shown, so switching between them moves nothing.
+            regla.Ultimo = real;
+            SetProp(h, MarcaPin, new IntPtr(1));
+            if (nativa.Value || anclar(h, true)) regla.Estado = "Anclada";
+            else {
+                RemoveProp(h, MarcaPin);
+                regla.Estado = escritorios.Situar(h, regla.Escritorios) ? "Anclada" : "Pendiente de cambiar los escritorios";
+            }
             return;
         }
         if (nativa.Value && !anclar(h, false)) {
             regla.Estado = "Pendiente de cambiar los escritorios";
             return;
         }
-        if (escritorios.Situar(h, regla.Escritorios)) {
+        RemoveProp(h, MarcaPin);
+        bool colocada = alli ? escritorios.Mover(h, destino)          // put it there before arriving
+            : aqui || escritorios.Situar(h, regla.Escritorios, regla.Ultimo);
+        if (colocada) {
             regla.Estado = "Anclada";
             return;
         }
@@ -148,18 +177,79 @@ sealed class GestorReglas {
             ? "Elige un escritorio disponible" : "Pendiente de cambiar los escritorios";
     }
 
+    // True when some open window is limited to certain desktops.
+    public bool HayLimitadas { get { return reglas.Exists(r => r.Escritorios.Count > 0 && r.Ventana != IntPtr.Zero); } }
+
+    public void Anticipar(Guid destino) {
+        if (destino == Guid.Empty) return;
+        previsto = destino;
+        previstoHasta = DateTime.UtcNow.AddMilliseconds(700);
+        Reaplicar();
+    }
+
+    public void Reaplicar() {
+        foreach (var regla in reglas)
+            if (regla.Escritorios.Count > 0) Aplicar(regla);
+    }
+
+    // Leaves no temporary pin behind and keeps the latest window names.
+    public void Soltar() {
+        foreach (var regla in reglas) {
+            if (regla.Escritorios.Count == 0 || !Viva(regla) || GetProp(regla.Ventana, MarcaPin) == IntPtr.Zero) continue;
+            if (anclar(regla.Ventana, false)) RemoveProp(regla.Ventana, MarcaPin);
+        }
+        GuardarNombres(true);
+    }
+
+    void ActualizarNombres() {
+        var texto = new StringBuilder(512);
+        foreach (var regla in reglas) {
+            if (regla.Ventana == IntPtr.Zero) continue;
+            texto.Length = 0;
+            Nat.GetWindowText(regla.Ventana, texto, texto.Capacity);
+            string titulo = texto.ToString();
+            if (titulo.Length == 0 || titulo == regla.Nombre) continue;
+            regla.Nombre = titulo;
+            nombresCambiados = true;
+        }
+    }
+
+    // Titles change all the time (a new song, another tab): written to disk at most once a minute.
+    void GuardarNombres(bool ahora) {
+        if (!nombresCambiados || errorCarga != null || !ahora && DateTime.UtcNow < guardarNombres) return;
+        guardarNombres = DateTime.UtcNow.AddMinutes(1);
+        try { Guardar(); nombresCambiados = false; }
+        catch (Exception ex) { Principal.Log("No se pudieron guardar los nombres: " + ex.Message); }
+    }
+
+    public void Renombrar(Regla regla, string alias) {
+        if (!reglas.Contains(regla)) throw new InvalidOperationException("Este anclaje ya se ha quitado.");
+        string anterior = regla.Alias;
+        regla.Alias = (alias ?? "").Trim();
+        try { Guardar(); }
+        catch {
+            regla.Alias = anterior;
+            throw;
+        }
+    }
+
     public void Ciclo() {
         activas.Clear();
+        bool cerrada = false;
         foreach (var regla in reglas) {
             if (regla.Ventana == IntPtr.Zero) continue;
             if (Viva(regla)) activas.Add(regla.Ventana);
-            else regla.Ventana = IntPtr.Zero;
+            else { regla.Ventana = IntPtr.Zero; cerrada = true; }
         }
+        sueltas.RemoveWhere(h => !Nat.IsWindow(h));
+        activas.UnionWith(sueltas);
         if (DateTime.UtcNow >= examinarDeNuevo) {
             examinarDeNuevo = DateTime.UtcNow.AddSeconds(1);
             BuscarVentanas();
+            ActualizarNombres();
         }
         foreach (var regla in reglas) Aplicar(regla);
+        GuardarNombres(cerrada);
     }
 
     void BuscarVentanas() {
@@ -167,10 +257,18 @@ sealed class GestorReglas {
         var pendientes = reglas.FindAll(r => r.Ventana == IntPtr.Zero);
         var clases = new HashSet<string>();
         foreach (var regla in pendientes) clases.Add(regla.Clase);
+        sueltas.Clear();
         Nat.EnumWindows(delegate(IntPtr h, IntPtr l) {
-            if (activas.Contains(h) || !Candidata(h)) return true;
+            if (reglas.Exists(r => r.Ventana == h) || !Candidata(h)) return true;
             bool nativa = anclada(h) == true;
-            if (nativa) activas.Add(h);
+            if (nativa) { activas.Add(h); sueltas.Add(h); }
+            // A temporary pin of ours is not a choice of the user: it must not become a rule.
+            bool propia = nativa && GetProp(h, MarcaPin) != IntPtr.Zero;
+            if (propia) nativa = false;
+            if (propia && !clases.Contains(ClaseVentana(h))) {
+                if (anclar(h, false)) { RemoveProp(h, MarcaPin); sueltas.Remove(h); }   // its rule is gone
+                return true;
+            }
             if (!nativa && pendientes.Count == 0) return true;
             string clase = ClaseVentana(h);
             if (!nativa && !clases.Contains(clase)) return true;
@@ -221,10 +319,12 @@ sealed class GestorReglas {
                 reglas.Add(Nueva(ventana));
         }
         if (reglas.Count == inicial) return;
-        try { Guardar(); }
-        catch {
+        try { Guardar(); falloGuardado = false; }
+        catch (Exception ex) {
             reglas.RemoveRange(inicial, reglas.Count - inicial);
-            throw;
+            if (!falloGuardado) Principal.Log("No se pudieron guardar los anclajes: " + ex.Message);
+            falloGuardado = true;
+            examinarDeNuevo = DateTime.UtcNow.AddSeconds(15);
         }
     }
 
@@ -301,6 +401,7 @@ sealed class GestorReglas {
             if (!seleccion.Contains(id)) seleccion.Add(id);
         }
         regla.Escritorios = seleccion;
+        regla.Ultimo = Guid.Empty;
         try { Guardar(); }
         catch {
             regla.Escritorios = anteriores;
@@ -328,6 +429,8 @@ sealed class GestorReglas {
             throw;
         }
         activas.Remove(h);
+        sueltas.Remove(h);
+        RemoveProp(h, MarcaPin);
     }
 
     public void Vincular(Regla regla, IntPtr h) {

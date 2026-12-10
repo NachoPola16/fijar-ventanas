@@ -5,6 +5,7 @@ using System.Xml;
 // Comportamientos que se pueden desactivar desde la ventana de Ajustes.
 sealed class Ajustes {
     public bool Atajo = true, Orden = true, Monitores = true;
+    public bool Todas;      // also record and recover windows that are not pinned
 
     public static Ajustes Cargar(string ruta) {
         var ajustes = new Ajustes();
@@ -15,6 +16,7 @@ sealed class Ajustes {
             ajustes.Atajo = doc.DocumentElement.GetAttribute("atajo") != "false";
             ajustes.Orden = doc.DocumentElement.GetAttribute("orden") != "false";
             ajustes.Monitores = doc.DocumentElement.GetAttribute("monitores") != "false";
+            ajustes.Todas = doc.DocumentElement.GetAttribute("todas") == "true";
         } catch (Exception ex) { Principal.Log("No se pudieron leer los ajustes: " + ex.Message); }
         return ajustes;
     }
@@ -26,6 +28,7 @@ sealed class Ajustes {
         raiz.SetAttribute("atajo", XmlConvert.ToString(Atajo));
         raiz.SetAttribute("orden", XmlConvert.ToString(Orden));
         raiz.SetAttribute("monitores", XmlConvert.ToString(Monitores));
+        raiz.SetAttribute("todas", XmlConvert.ToString(Todas));
         doc.AppendChild(raiz);
         string temporal = ruta + ".tmp";
         doc.Save(temporal);

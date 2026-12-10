@@ -1,13 +1,13 @@
 ﻿# Compile the production rule manager and exercise it with disposable windows and settings.
 param([switch]$Escritorios)
 $ErrorActionPreference = 'Stop'
-$pruebasDir = Join-Path ([IO.Path]::GetTempPath()) ('fijar-pruebas-' + [Guid]::NewGuid().ToString('N'))
+$pruebasDir = Join-Path ([IO.Path]::GetTempPath()) ('linde-pruebas-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $pruebasDir | Out-Null
 try {
     $codigo = Join-Path $pruebasDir 'Pruebas.cs'
     $exe = Join-Path $pruebasDir 'Pruebas.exe'
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $fuentes = 'fijar-ventanas.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $fuentes = 'Linde.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Disposicion.cs','AtajoEscritorios.cs','VentanaLinde.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $fuentes += $codigo
     $fuentePruebas = @"
 using System;
@@ -166,7 +166,7 @@ static class Pruebas {
             Verificar(gestor.Alternar(ventana.Handle, false) == 0, "anclaje inicial");
             var regla = gestor.Reglas[0];
             gestor.Configurar(regla, new List<Guid> { actual, actual });
-            Verificar(!nativas.Estado[ventana.Handle], "la seleccion quita el anclaje en todos los escritorios");
+            Verificar(nativas.Estado[ventana.Handle], "en un escritorio permitido la ventana sigue anclada");
             Verificar(regla.Escritorios.Count == 1 && regla.Escritorios[0] == actual, "se conserva el GUID elegido");
             var reiniciado = new GestorReglas(escritorios, nativas.Consultar, nativas.Cambiar, ruta);
             Verificar(reiniciado.Reglas[0].Escritorios.Count == 1 &&
@@ -182,13 +182,25 @@ static class Pruebas {
                 bool bloqueado = false;
                 try { gestor.Configurar(regla, new List<Guid>()); }
                 catch (IOException) { bloqueado = true; }
-                Verificar(bloqueado && !nativas.Estado[ventana.Handle] &&
+                Verificar(bloqueado && nativas.Estado[ventana.Handle] &&
                     regla.Escritorios.Count == 1 && regla.Escritorios[0] == actual,
                     "un fallo al guardar conserva el alcance y el anclaje anterior");
             }
 
+            gestor.Soltar();
+            Verificar(!nativas.Estado[ventana.Handle], "al salir no queda el anclaje temporal");
+            gestor.Ciclo();
+            Verificar(nativas.Estado[ventana.Handle] && gestor.Reglas.Count == 1, "el anclaje temporal vuelve y no crea otra regla");
+
+            gestor.Configurar(regla, new List<Guid> { Guid.NewGuid() });
+            Verificar(!nativas.Estado[ventana.Handle], "fuera de sus escritorios la ventana no queda anclada");
+
             gestor.Configurar(regla, new List<Guid>());
             Verificar(nativas.Estado[ventana.Handle], "volver a todos recupera el anclaje nativo");
+
+            gestor.Renombrar(regla, "  Mi nombre  ");
+            var conAlias = new GestorReglas(escritorios, nativas.Consultar, nativas.Cambiar, ruta);
+            Verificar(conAlias.Reglas[0].Alias == "Mi nombre", "el nombre elegido se guarda");
         }
         Console.WriteLine("OK alcance, persistencia por GUID y recuperacion ante error de escritura");
     }
@@ -268,6 +280,8 @@ static class Pruebas {
         escritorios.Ciclo(ancladas, false);
         Thread.Sleep(260);
         escritorios.Ciclo(ancladas, false);
+        Thread.Sleep(360);
+        escritorios.Ciclo(ancladas, false);
     }
 
     static void OrdenPorEscritorio() {
@@ -336,6 +350,26 @@ static class Pruebas {
         Console.WriteLine("OK settings persistence");
     }
 
+    static void PosicionesDeVentanas(string ruta) {
+        var disposicion = new Disposicion();
+        using (var ventana = new ProcesoVentana("Posicion")) {
+            Func<IntPtr, bool> solo = h => h == ventana.Handle;
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 120, 130, 420, 260, 0x14);
+            Thread.Sleep(100);
+            disposicion.Apuntar("prueba", solo);
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 40, 50, 300, 200, 0x14);
+            Thread.Sleep(100);
+            Verificar(disposicion.Restaurar("prueba", solo, "prueba") == 1, "se recoloca la ventana movida");
+            Hasta(delegate {
+                RECT r;
+                Nat.GetWindowRect(ventana.Handle, out r);
+                return r.Left == 120 && r.Top == 130 && r.Right - r.Left == 420;
+            }, "la ventana recupera posicion y tamano");
+            Verificar(disposicion.Restaurar("otros monitores", solo, "prueba") == -1, "sin datos para otra disposicion");
+        }
+        Console.WriteLine("OK window positions");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length != 0 && args[0] == "--ventana") {
@@ -354,6 +388,7 @@ static class Pruebas {
                 QuitarAntesDelPrimerCiclo(escritorios, Path.Combine(args[0], "atajo.xml"));
                 AnclarDesdeSelector(escritorios, Path.Combine(args[0], "selector.xml"));
                 AjustesPersistentes(Path.Combine(args[0], "ajustes.xml"));
+                PosicionesDeVentanas(Path.Combine(args[0], "disposicion.xml"));
                 var gestor = new GestorReglas(escritorios, h => false, (h, valor) => true, Path.Combine(args[0], "panel.xml"));
                 using (var bandeja = new Bandeja(gestor, escritorios)) {
                     bandeja.Abrir();
