@@ -140,6 +140,22 @@ static class Pruebas {
         Console.WriteLine("OK persistencia, reapertura, coincidencia ambigua, eleccion manual y baja");
     }
 
+    static void MismaVentanaTrasReiniciar(Escritorios escritorios, string ruta) {
+        var nativas = new AnclajesPrueba();
+        var gestor = new GestorReglas(escritorios, nativas.Consultar, nativas.Cambiar, ruta);
+        using (var primera = new ProcesoVentana("Video"))
+        using (var segunda = new ProcesoVentana("Video")) {
+            nativas.Estado.Add(primera.Handle, false);
+            nativas.Estado.Add(segunda.Handle, false);
+            Verificar(gestor.Alternar(segunda.Handle, false) == 0, "anclaje de una de dos ventanas iguales");
+            nativas.Estado[segunda.Handle] = false;
+            gestor = new GestorReglas(escritorios, nativas.Consultar, nativas.Cambiar, ruta);
+            CicloHasta(gestor, delegate { return nativas.Estado[segunda.Handle]; }, "se reconoce la ventana, no el titulo");
+            Verificar(!nativas.Estado[primera.Handle] && gestor.Reglas[0].Ventana == segunda.Handle, "la otra no se toca");
+        }
+        Console.WriteLine("OK same window recognised after restarting the resident");
+    }
+
     static void ImportarAnclajeExistente(Escritorios escritorios, string ruta) {
         var nativas = new AnclajesPrueba();
         var gestor = new GestorReglas(escritorios, nativas.Consultar, nativas.Cambiar, ruta);
@@ -383,6 +399,7 @@ static class Pruebas {
             if (args.Length > 1 && args[1] == "--escritorios") OrdenPorEscritorio();
             using (var escritorios = new Escritorios()) {
                 PersistenciaYAmbiguedad(escritorios, Path.Combine(args[0], "persistencia.xml"));
+                MismaVentanaTrasReiniciar(escritorios, Path.Combine(args[0], "marca.xml"));
                 ImportarAnclajeExistente(escritorios, Path.Combine(args[0], "importacion.xml"));
                 AlcanceYGuardadoFallido(escritorios, Path.Combine(args[0], "alcance.xml"));
                 QuitarAntesDelPrimerCiclo(escritorios, Path.Combine(args[0], "atajo.xml"));

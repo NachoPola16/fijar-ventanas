@@ -33,6 +33,8 @@ Use one edition at a time. Exit the running copy from the tray before switching 
 
 A window pinned to several desktops stays still while you move between them. With **Ctrl+Win+Left/Right**, Linde sees the shortcut first, so the window is already in place (or already gone) when the other desktop slides in. When you change desktop with the mouse, Task View or a gesture, it reacts a few hundredths of a second later.
 
+A pin belongs to the window, not to its title: it stays on that window while it is open, even across restarts of Linde. After closing and reopening the app, Linde looks for it by title and then by position and size, and asks you to choose with **Elegir ventana…** if it cannot tell.
+
 The list shows each window's current title. Press **F2**, double-click or click **Renombrar…** to give a pin a name of your own; leave the name empty to go back to the title.
 
 Desktop selections survive renaming and reordering of desktops. If you delete all desktops assigned to a rule, choose a new destination in the panel. Selecting **Todos los escritorios** uses Windows' native per-window pin. The app also imports existing native per-window pins.

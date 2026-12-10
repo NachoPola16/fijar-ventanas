@@ -15,6 +15,9 @@ sealed class Regla {
     internal string Aplicacion, Clase;
     internal uint Proceso;
     internal Guid Ultimo;                              // last allowed desktop visited
+    internal string Id = Guid.NewGuid().ToString("N");
+    internal string Sitio = "";                        // last "x,y,width,height", to recognise a reopened window
+    internal string Marca { get { return "Linde.Regla." + Id; } }
 }
 
 sealed class GestorReglas {
@@ -68,6 +71,7 @@ sealed class GestorReglas {
                 Clase = ClaseEstable(nodo.GetAttribute("clase")),
                 Nombre = nodo.GetAttribute("nombre"),
                 Alias = nodo.GetAttribute("alias"),
+                Sitio = nodo.GetAttribute("sitio"),
                 Estado = "Esperando a la aplicación",
                 Escritorios = new List<Guid>()
             };
@@ -77,6 +81,7 @@ sealed class GestorReglas {
                     throw new InvalidDataException("Identificador de escritorio incorrecto.");
                 if (!regla.Escritorios.Contains(id)) regla.Escritorios.Add(id);
             }
+            if (nodo.GetAttribute("id").Length > 0) regla.Id = nodo.GetAttribute("id");
             if (regla.Aplicacion.Length == 0 || regla.Clase.Length == 0)
                 throw new InvalidDataException("Falta la identidad de una ventana anclada.");
             reglas.Add(regla);
@@ -99,6 +104,8 @@ sealed class GestorReglas {
                         xml.WriteAttributeString("clase", regla.Clase);
                         xml.WriteAttributeString("nombre", regla.Nombre);
                         if (!string.IsNullOrEmpty(regla.Alias)) xml.WriteAttributeString("alias", regla.Alias);
+                        xml.WriteAttributeString("id", regla.Id);
+                        if (regla.Sitio.Length > 0) xml.WriteAttributeString("sitio", regla.Sitio);
                         foreach (Guid id in regla.Escritorios) xml.WriteElementString("escritorio", id.ToString());
                         xml.WriteEndElement();
                     }
@@ -127,6 +134,7 @@ sealed class GestorReglas {
     void Asociar(Regla regla, IntPtr h) {
         GetWindowThreadProcessId(h, out regla.Proceso);
         regla.Ventana = h;
+        SetProp(h, regla.Marca, new IntPtr(1));
         activas.Add(h);
     }
 
@@ -201,6 +209,13 @@ sealed class GestorReglas {
         GuardarNombres(true);
     }
 
+    // Empty for a minimized window: its rectangle says nothing about where it lives.
+    static string Sitio(IntPtr h) {
+        RECT r;
+        if (Nat.IsIconic(h) || !Nat.GetWindowRect(h, out r)) return "";
+        return r.Left + "," + r.Top + "," + (r.Right - r.Left) + "," + (r.Bottom - r.Top);
+    }
+
     void ActualizarNombres() {
         var texto = new StringBuilder(512);
         foreach (var regla in reglas) {
@@ -208,9 +223,15 @@ sealed class GestorReglas {
             texto.Length = 0;
             Nat.GetWindowText(regla.Ventana, texto, texto.Capacity);
             string titulo = texto.ToString();
-            if (titulo.Length == 0 || titulo == regla.Nombre) continue;
-            regla.Nombre = titulo;
-            nombresCambiados = true;
+            if (titulo.Length > 0 && titulo != regla.Nombre) {
+                regla.Nombre = titulo;
+                nombresCambiados = true;
+            }
+            string sitio = Sitio(regla.Ventana);
+            if (sitio.Length > 0 && sitio != regla.Sitio) {
+                regla.Sitio = sitio;
+                nombresCambiados = true;
+            }
         }
     }
 
@@ -280,7 +301,15 @@ sealed class GestorReglas {
             return true;
         }, IntPtr.Zero);
 
+        // 1) a window already marked as this rule's own (the resident restarted)
         foreach (var regla in pendientes) {
+            var marcadas = ventanas.FindAll(v => v.Coincide(regla) && GetProp(v.Handle, regla.Marca) != IntPtr.Zero);
+            if (marcadas.Count == 0) continue;
+            Asociar(regla, marcadas[0].Handle);
+            ventanas.Remove(marcadas[0]);
+        }
+        foreach (var regla in pendientes) {
+            if (regla.Ventana != IntPtr.Zero) continue;
             var coincidencias = ventanas.FindAll(v => v.Coincide(regla));
             regla.Estado = coincidencias.Count == 0 ? "Esperando a la aplicación" : "Elige una ventana";
             var nativas = coincidencias.FindAll(v => v.Nativa);
@@ -296,6 +325,15 @@ sealed class GestorReglas {
                 Asociar(regla, mismoTitulo[0].Handle);
                 ventanas.Remove(mismoTitulo[0]);
             }
+        }
+        // 3) same program and exactly the place it was in: browsers reopen their windows where they were
+        foreach (var regla in pendientes) {
+            if (regla.Ventana != IntPtr.Zero || regla.Sitio.Length == 0) continue;
+            var enSitio = ventanas.FindAll(v => v.Coincide(regla) && Sitio(v.Handle) == regla.Sitio);
+            if (enSitio.Count != 1 || pendientes.Exists(r => r != regla && r.Ventana == IntPtr.Zero &&
+                    enSitio[0].Coincide(r) && r.Sitio == regla.Sitio)) continue;
+            Asociar(regla, enSitio[0].Handle);
+            ventanas.Remove(enSitio[0]);
         }
         foreach (var regla in pendientes) {
             if (regla.Ventana != IntPtr.Zero) continue;
@@ -431,6 +469,7 @@ sealed class GestorReglas {
         activas.Remove(h);
         sueltas.Remove(h);
         RemoveProp(h, MarcaPin);
+        RemoveProp(h, regla.Marca);
     }
 
     public void Vincular(Regla regla, IntPtr h) {
