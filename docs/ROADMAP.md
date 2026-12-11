@@ -4,7 +4,7 @@ Version 1.2.0 recovers window positions when the same monitors return, for pinne
 
 | Still to do | How to tell it works |
 | --- | --- |
-| **Check on real monitors**: unplug and replug, mixed DPI and a remote session with another resolution. Sleep and wake, minimized windows and positions kept per monitor arrangement are already checked (see below). | A transient single-screen state never overwrites the two-screen positions. |
+| **Check on real monitors**: mixed DPI, a remote session with another resolution and the physical cables. Sleep and wake, unplug and replug, minimized windows and positions kept per monitor arrangement are already checked (see below). | A transient single-screen state never overwrites the two-screen positions. |
 | **Match monitors by identity**, not only by their geometry. | Positions survive when Windows gives the same screens other coordinates. |
 | **Place a window when its app reopens**, per app, asking before an ambiguous match. | Reboot, open apps in another order, two windows of one app. |
 | **Preview and per-app exclusions** for the saved layout. | A window deliberately left out stays where it is. |
@@ -13,7 +13,8 @@ Version 1.2.0 recovers window positions when the same monitors return, for pinne
 
 - `linde\pruebas.ps1` keeps positions apart for each monitor arrangement: a transient one-screen state does not overwrite the two-screen positions.
 - `linde\pruebas-vm.ps1` runs the real `linde.exe` in the winlab Windows VM with simulated display sleep and wake: a window moved while the screens are off goes back, one minimized by something else comes back, and one the user minimized stays minimized. Passed on 11 December 2026.
-- Not possible in that VM: it offers a single 1280x800 mode, so it cannot unplug a monitor, mix DPI or change resolution. Those stay on the table above and need the physical setup.
+- The same script, in a VM with a Virtual Display Driver (two extra 800x600 monitors), unplugs and replugs them with `DisplaySwitch /internal` and `/extend` after 40 s on one screen: all three windows end where they were on the full arrangement. Without Linde, Windows alone also puts the windows back for an arrangement it already knows, so this test guards against Linde breaking that rather than proving it fixes it. The VM's own display offers a single 1280x800 mode.
+- Not possible there: mixed DPI and a remote session. Those stay on the table above and need the physical setup.
 
 ## Smaller pending items
 

@@ -1,6 +1,8 @@
 ﻿# Display sleep/wake checks of the real linde.exe in a throwaway Windows VM (see the winlab tool): run it in the VM's
 # interactive session with linde.exe and an empty portable.flag in the same folder (.\pruebas-vm.ps1 -Dir C:\probes\lindeprueba).
-# Results land in resultado.txt next to it. A VM cannot unplug monitors or change its resolution: that part needs real hardware.
+# Results land in resultado.txt next to it. The monitor section runs when the VM has at least three screens (a Virtual Display
+# Driver adapter with two monitors next to the VM's own display); DisplaySwitch /internal and /extend stand in for unplugging and replugging.
+# Mixed DPI and a remote session still need real hardware.
 param([string]$Dir = 'C:\probes\lindeprueba')
 $ErrorActionPreference = 'Stop'
 $dir = $Dir
@@ -27,6 +29,7 @@ public static class Lab {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   public static IntPtr Buscar(string t) { IntPtr r = IntPtr.Zero; EnumWindows((h, l) => { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.ToString() == t) { r = h; return false; } return true; }, IntPtr.Zero); return r; }
   public static int[] Sitio(IntPtr h) { RECT r; GetWindowRect(h, out r); return new[]{r.L, r.T, r.R - r.L, r.B - r.T}; }
 }
@@ -70,6 +73,26 @@ Prueba 'B minimizada al apagar vuelve' ([Lab]::Sitio($b)[0] -gt -30000) ('B=' + 
 & "$dir\linde.exe" --simular apagar; Start-Sleep 2
 & "$dir\linde.exe" --simular encender; Start-Sleep 28
 Prueba 'A minimizada a proposito se queda minimizada' ([Lab]::Sitio($a)[0] -lt -30000) ('A=' + ([Lab]::Sitio($a) -join ','))
+
+# 3) unplug and replug: single-screen time must not overwrite the positions of the full arrangement
+if ([Lab]::GetSystemMetrics(80) -ge 3) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $pantallas = [System.Windows.Forms.Screen]::AllScreens
+    $mapa = @{}
+    foreach ($t in 'LabC', 'LabD', 'LabE') { Start-Process conhost.exe -ArgumentList "cmd /k title $t" }
+    Start-Sleep 3
+    $sitios = @{ LabC = @(100, 100, 420, 300); LabD = @(($pantallas[1].Bounds.X + 60), 100, 420, 300); LabE = @(($pantallas[2].Bounds.X + 60), 150, 420, 300) }
+    foreach ($k in $sitios.Keys) { [Lab]::SetWindowPos([Lab]::Buscar($k), [IntPtr]::Zero, $sitios[$k][0], $sitios[$k][1], $sitios[$k][2], $sitios[$k][3], 0x14) | Out-Null }
+    Start-Sleep 14
+    & "$env:WINDIR\System32\DisplaySwitch.exe" /internal
+    Start-Sleep 40    # long enough for Linde to record the single-screen arrangement
+    & "$env:WINDIR\System32\DisplaySwitch.exe" /extend
+    Start-Sleep 30
+    foreach ($k in 'LabC', 'LabD', 'LabE') {
+        $ahora = [Lab]::Sitio([Lab]::Buscar($k))
+        Prueba "$k vuelve a su sitio tras desconectar y reconectar pantallas" (Cerca $ahora $sitios[$k]) ("$k=" + ($ahora -join ',') + ' esperado ' + ($sitios[$k] -join ','))
+    }
+} else { Anota 'OMITIDO prueba de monitores: la VM tiene menos de tres pantallas' }
 
 & "$dir\linde.exe" --salir
 Anota '--- registro de Linde ---'
