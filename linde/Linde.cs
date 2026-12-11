@@ -221,14 +221,8 @@ class Principal : Form {
         base.Dispose(disposing);
     }
 
-    // Firma de los monitores conectados: se apunta y se restaura por configuracion
-    static string Firma() {
-        var l = new List<string>();
-        Nat.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) {
-            l.Add(r.Left + "," + r.Top + "," + (r.Right - r.Left) + "x" + (r.Bottom - r.Top)); return true; }, IntPtr.Zero);
-        l.Sort(StringComparer.Ordinal);
-        return string.Join(";", l.ToArray());
-    }
+    // Firma de los monitores conectados (por identidad, no por coordenadas): se apunta y se restaura por configuracion
+    static string Firma() { return Pantallas.Firma(Pantallas.Leer()); }
 
     bool InterceptarCambio(int direccion) {
         if (!hayLimitadas) return false;
@@ -280,8 +274,12 @@ class Principal : Form {
             // 2) apuntar posiciones (cada 2 s aprox: este timer va a 0,25 s)
             if (++cuenta % 8 != 0) return;
             if (congelado) return;
-            string firma = Firma();
-            if (firma != firmaVista) { firmaVista = firma; firmaDesde = DateTime.Now; Log("Monitores: " + firma); }
+            var pantallas = Pantallas.Leer();
+            string firma = Pantallas.Firma(pantallas), geometria = Pantallas.FirmaGeometrica(pantallas);
+            if (firma + "|" + geometria != firmaVista) {
+                firmaVista = firma + "|" + geometria; firmaDesde = DateTime.Now;
+                Log("Monitores: " + firma + " [" + geometria + "]");
+            }
             if ((DateTime.Now - firmaDesde).TotalSeconds < 5) return;   // la configuracion acaba de cambiar: esperar
             disposicion.Apuntar(firma, Seguidas());
         } catch (Exception ex) { Log("Error en el ciclo: " + ex); }

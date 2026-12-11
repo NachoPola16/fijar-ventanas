@@ -422,6 +422,62 @@ static class Pruebas {
             }, "se recupera la posicion de dos pantallas, no la de una");
             Verificar(disposicion.Restaurar("una pantalla", solo, "prueba") == 1, "la disposicion de una pantalla se guarda aparte");
 
+            // The same monitors in another arrangement: the window follows its monitor.
+            var reales = Pantallas.Leer();
+            Verificar(reales.Count > 0 && reales[0].Id.Length > 0, "se reconocen los monitores por identidad");
+            Verificar(!Pantallas.Firma(reales).Contains(","), "la firma no depende de las coordenadas");
+            Func<int, int, List<Pantalla>> movidos = delegate (int dx, int dy) {
+                var copia = new List<Pantalla>();
+                foreach (var p in reales) {
+                    var r = p.R; r.Left += dx; r.Right += dx; r.Top += dy; r.Bottom += dy;
+                    copia.Add(new Pantalla { Id = p.Id, H = p.H, R = r });
+                }
+                return copia;
+            };
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 150, 160, 400, 250, 0x14);
+            Thread.Sleep(100);
+            disposicion.Apuntar("mismos monitores", solo);
+            disposicion.FuentePantallas = delegate { return movidos(40, 30); };   // Windows now reports every monitor 40, 30 further on
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 10, 10, 400, 250, 0x14);
+            Thread.Sleep(100);
+            Verificar(disposicion.Restaurar("mismos monitores", solo, "prueba") == 1, "se recoloca aunque los monitores esten en otras coordenadas");
+            Hasta(delegate {
+                RECT r;
+                Nat.GetWindowRect(ventana.Handle, out r);
+                return r.Left == 190 && r.Top == 190;
+            }, "la ventana sigue a su monitor (190,190)");
+            disposicion.FuentePantallas = Pantallas.Leer;
+
+            // Saved layouts: identity, and the older coordinate-based ones.
+            string archivo = Path.ChangeExtension(ruta, ".guardada.xml");
+            if (File.Exists(archivo)) File.Delete(archivo);
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 220, 230, 400, 250, 0x14);
+            Thread.Sleep(100);
+            Verificar(disposicion.Guardar(archivo, Pantallas.Firma(reales)) >= 1, "se guarda la disposicion");
+            Verificar(File.ReadAllText(archivo).Contains("monitor=\"" + reales[0].Id + "\""), "la disposicion guardada recuerda el monitor");
+            disposicion.FuentePantallas = delegate { return movidos(25, 15); };
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 10, 10, 400, 250, 0x14);
+            Thread.Sleep(100);
+            disposicion.RestaurarGuardada(archivo, Pantallas.Firma(reales));
+            Hasta(delegate {
+                RECT r;
+                Nat.GetWindowRect(ventana.Handle, out r);
+                return r.Left == 245 && r.Top == 245;
+            }, "la disposicion guardada se traslada a donde esta ahora el monitor");
+            disposicion.FuentePantallas = Pantallas.Leer;
+            var antigua = File.ReadAllText(archivo).Replace(" monitor=\"" + reales[0].Id + "\"", "");
+            foreach (var p in reales) antigua = antigua.Replace(Pantallas.Firma(reales), Pantallas.FirmaGeometrica(reales));
+            File.WriteAllText(archivo, antigua);
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 10, 10, 400, 250, 0x14);
+            Thread.Sleep(100);
+            Verificar(disposicion.RestaurarGuardada(archivo, Pantallas.Firma(reales)) >= 1, "una disposicion de antes (por coordenadas) sigue sirviendo");
+            Hasta(delegate {
+                RECT r;
+                Nat.GetWindowRect(ventana.Handle, out r);
+                return r.Left == 220 && r.Top == 230;
+            }, "la disposicion antigua devuelve la ventana a sus coordenadas");
+            File.Delete(archivo);
+
             // Minimized by something else while the screens were off: it comes back, once per sequence.
             Nat.ShowWindow(ventana.Handle, 6);
             Thread.Sleep(150);

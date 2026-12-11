@@ -15,9 +15,22 @@ sealed class Disposicion {
         public WINDOWPLACEMENT Wp;
         public string Exe, Clase, Titulo;
         public uint Pid;
+        public string Mon;               // identity of the monitor the window was on (null in layouts saved by earlier versions)
+        public int Ox, Oy;               // where that monitor's top-left corner was then
+
+        // The same place after its monitor moved by (dx, dy) in the virtual screen.
+        public Sitio Desplazado(int dx, int dy) {
+            var c = (Sitio)MemberwiseClone();
+            c.L += dx; c.T += dy;
+            c.Wp.rcNormalPosition.Left += dx; c.Wp.rcNormalPosition.Right += dx;
+            c.Wp.rcNormalPosition.Top += dy; c.Wp.rcNormalPosition.Bottom += dy;
+            return c;
+        }
     }
 
     readonly Dictionary<string, Dictionary<long, Sitio>> memoria = new Dictionary<string, Dictionary<long, Sitio>>();
+    // Where the connected monitors are; tests replace it.
+    public Func<List<Pantalla>> FuentePantallas = Pantallas.Leer;
     readonly HashSet<long> desminimizadas = new HashSet<long>();   // already brought back during this recovery sequence
     readonly uint procesoPropio =(uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
@@ -70,6 +83,20 @@ sealed class Disposicion {
         return lista;
     }
 
+    static void Situar(Sitio s, IntPtr h, List<Pantalla> pantallas) {
+        var p = Pantallas.De(h, pantallas);
+        if (p == null) return;
+        s.Mon = p.Id; s.Ox = p.R.Left; s.Oy = p.R.Top;
+    }
+
+    // The saved place translated to where its monitor is now: the same screens can come back in another arrangement.
+    static Sitio Desplazar(Sitio s, List<Pantalla> pantallas) {
+        if (s.Mon == null) return s;
+        var p = pantallas.Find(x => x.Id == s.Mon);
+        if (p == null || (p.R.Left == s.Ox && p.R.Top == s.Oy)) return s;
+        return s.Desplazado(p.R.Left - s.Ox, p.R.Top - s.Oy);
+    }
+
     static Sitio Leer(IntPtr h) {
         if (Nat.IsIconic(h)) return null;
         RECT r;
@@ -83,6 +110,7 @@ sealed class Disposicion {
     public void Apuntar(string firma, Func<IntPtr, bool> incluir) {
         Dictionary<long, Sitio> sitios;
         if (!memoria.TryGetValue(firma, out sitios)) memoria[firma] = sitios = new Dictionary<long, Sitio>();
+        var pantallas = FuentePantallas();
         foreach (IntPtr h in Ventanas(incluir)) {
             var nuevo = Leer(h);
             if (nuevo == null) {              // minimized: keep the last good place, but remember it was minimized
@@ -91,6 +119,7 @@ sealed class Disposicion {
                 continue;
             }
             Nat.GetWindowThreadProcessId(h, out nuevo.Pid);
+            Situar(nuevo, h, pantallas);
             Sitio anterior;
             bool conocida = sitios.TryGetValue(h.ToInt64(), out anterior) && anterior.Pid == nuevo.Pid;
             nuevo.Exe = conocida ? anterior.Exe : Exe(nuevo.Pid);
@@ -150,11 +179,13 @@ sealed class Disposicion {
         if (!memoria.TryGetValue(firma, out sitios) || sitios.Count == 0) return -1;
         int movidas = 0;
         if (porque.EndsWith("pasada 1", StringComparison.Ordinal)) desminimizadas.Clear();
+        var pantallas = FuentePantallas();
         foreach (IntPtr h in Ventanas(incluir)) {
             Sitio sitio;
             uint pid;
             Nat.GetWindowThreadProcessId(h, out pid);
             if (!sitios.TryGetValue(h.ToInt64(), out sitio) || sitio.Pid != pid) continue;
+            sitio = Desplazar(sitio, pantallas);
             bool minimizada = Nat.IsIconic(h);
             bool volver = minimizada && !sitio.Minimizada && !desminimizadas.Contains(h.ToInt64());
             if (!Colocar(h, sitio, volver)) continue;
@@ -178,6 +209,7 @@ sealed class Disposicion {
         }
         var grupo = doc.CreateElement("monitores");
         grupo.SetAttribute("firma", firma);
+        var pantallas = FuentePantallas();
         int total = 0;
         foreach (IntPtr h in Ventanas(delegate { return true; })) {
             var s = Leer(h);
@@ -188,6 +220,11 @@ sealed class Disposicion {
             nodo.SetAttribute("exe", Exe(pid));
             nodo.SetAttribute("clase", Clase(h));
             nodo.SetAttribute("titulo", Titulo(h));
+            Situar(s, h, pantallas);
+            if (s.Mon != null) {
+                nodo.SetAttribute("monitor", s.Mon);
+                nodo.SetAttribute("origen", Numeros(s.Ox, s.Oy));
+            }
             var r = s.Wp.rcNormalPosition;
             nodo.SetAttribute("sitio", Numeros(s.L, s.T, s.W, s.H, s.Maximizada ? 1 : 0, r.Left, r.Top, r.Right, r.Bottom));
             grupo.AppendChild(nodo);
@@ -212,8 +249,14 @@ sealed class Disposicion {
         var doc = new XmlDocument { XmlResolver = null };
         doc.Load(ruta);
         var guardadas = new List<Sitio>();
+        var pantallas = FuentePantallas();
+        // Layouts saved by earlier versions are keyed by the monitors' coordinates: they are used when nothing matches the identities.
+        string antigua = Pantallas.FirmaGeometrica(pantallas);
+        bool conIdentidad = false;
+        foreach (XmlElement grupo in doc.DocumentElement.SelectNodes("monitores"))
+            if (grupo.GetAttribute("firma") == firma) conIdentidad = true;
         foreach (XmlElement grupo in doc.DocumentElement.SelectNodes("monitores")) {
-            if (grupo.GetAttribute("firma") != firma) continue;
+            if (grupo.GetAttribute("firma") != (conIdentidad ? firma : antigua)) continue;
             foreach (XmlElement nodo in grupo.SelectNodes("ventana")) {
                 var n = Array.ConvertAll(nodo.GetAttribute("sitio").Split(','), v => int.Parse(v, CultureInfo.InvariantCulture));
                 var s = new Sitio {
@@ -223,6 +266,10 @@ sealed class Disposicion {
                 s.Wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
                 s.Wp.showCmd = 1;
                 s.Wp.rcNormalPosition = new RECT { Left = n[5], Top = n[6], Right = n[7], Bottom = n[8] };
+                if (nodo.HasAttribute("monitor") && nodo.HasAttribute("origen")) {
+                    var o = Array.ConvertAll(nodo.GetAttribute("origen").Split(','), v => int.Parse(v, CultureInfo.InvariantCulture));
+                    s.Mon = nodo.GetAttribute("monitor"); s.Ox = o[0]; s.Oy = o[1];
+                }
                 guardadas.Add(s);
             }
         }
@@ -247,11 +294,88 @@ sealed class Disposicion {
                     if (otra.Exe.Equals(viva.Exe, StringComparison.OrdinalIgnoreCase) && otra.Clase == viva.Clase &&
                         (!conTitulo || otra.Titulo == viva.Titulo)) rivales++;
                 if (rivales != 1) continue;
-                if (Colocar(h, posibles[0])) movidas++;
+                if (Colocar(h, Desplazar(posibles[0], pantallas))) movidas++;
                 guardadas.Remove(posibles[0]);
                 abiertas.Remove(h);
             }
         }
         return movidas;
+    }
+}
+
+// A connected monitor: its hardware identity (the EDID manufacturer and product, such as DELA0B2) and where it is now.
+sealed class Pantalla {
+    public string Id;      // a second monitor of the same model is told apart by its order from the left, e.g. "MTT1337#2"
+    public IntPtr H;
+    public RECT R;
+}
+
+static class Pantallas {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX {
+        public int cbSize; public RECT rcMonitor, rcWork; public int dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr hm, ref MONITORINFOEX mi);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string dispositivo, uint indice, ref DISPLAY_DEVICE dd, uint banderas);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint banderas);
+
+    public static List<Pantalla> Leer() {
+        var lista = new List<Pantalla>();
+        Nat.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) {
+            lista.Add(new Pantalla { H = hm, R = r, Id = Identidad(hm) });
+            return true;
+        }, IntPtr.Zero);
+        lista.Sort(delegate (Pantalla a, Pantalla b) {
+            int c = string.CompareOrdinal(a.Id, b.Id);
+            if (c == 0) c = a.R.Left.CompareTo(b.R.Left);
+            return c != 0 ? c : a.R.Top.CompareTo(b.R.Top);
+        });
+        for (int i = 0; i < lista.Count; ) {
+            int fin = i;
+            while (fin < lista.Count && lista[fin].Id == lista[i].Id) fin++;
+            if (fin - i > 1)
+                for (int k = i; k < fin; k++) lista[k].Id += "#" + (k - i + 1);
+            i = fin;
+        }
+        return lista;
+    }
+
+    static string Identidad(IntPtr hm) {
+        var info = new MONITORINFOEX { cbSize = Marshal.SizeOf(typeof(MONITORINFOEX)) };
+        if (!GetMonitorInfo(hm, ref info)) return "?";
+        var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE)) };
+        // The device ID reads MONITOR\DELA0B2\{class guid}\0007: the model is the part that survives other cables and ports.
+        if (!EnumDisplayDevices(info.szDevice, 0, ref dd, 0) || string.IsNullOrEmpty(dd.DeviceID)) return "?";
+        string[] partes = dd.DeviceID.Split('\\');
+        return partes.Length > 1 && partes[1].Length > 0 ? partes[1] : "?";
+    }
+
+    public static Pantalla De(IntPtr ventana, List<Pantalla> pantallas) {
+        IntPtr hm = MonitorFromWindow(ventana, 2);   // MONITOR_DEFAULTTONEAREST
+        return pantallas.Find(p => p.H == hm);
+    }
+
+    // Which monitors are connected and at what resolution, wherever Windows puts them.
+    public static string Firma(List<Pantalla> pantallas) {
+        var l = pantallas.ConvertAll(p => p.Id + "@" + (p.R.Right - p.R.Left) + "x" + (p.R.Bottom - p.R.Top));
+        l.Sort(StringComparer.Ordinal);
+        return string.Join(";", l.ToArray());
+    }
+
+    // The signature earlier versions used: coordinates and sizes only.
+    public static string FirmaGeometrica(List<Pantalla> pantallas) {
+        var l = pantallas.ConvertAll(p => p.R.Left + "," + p.R.Top + "," + (p.R.Right - p.R.Left) + "x" + (p.R.Bottom - p.R.Top));
+        l.Sort(StringComparer.Ordinal);
+        return string.Join(";", l.ToArray());
     }
 }

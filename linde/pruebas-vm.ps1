@@ -30,6 +30,12 @@ public static class Lab {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll", CharSet=CharSet.Ansi)] static extern int ChangeDisplaySettingsEx(string dev, ref DEVMODE dm, IntPtr hw, int f, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Ansi)] static extern int ChangeDisplaySettingsEx(string dev, IntPtr dm, IntPtr hw, int f, IntPtr l);
+  // Moves a monitor in the virtual screen (stored, applied by Aplicar).
+  public static int Mover(string dev, int x, int y) { var d = new DEVMODE(); d.dmSize = (short)Marshal.SizeOf(d); EnumDisplaySettings(dev, -1, ref d);
+    d.dmPositionX = x; d.dmPositionY = y; d.dmFields = 0x20; return ChangeDisplaySettingsEx(dev, ref d, IntPtr.Zero, 0x1 | 0x10000000, IntPtr.Zero); }
+  public static int Aplicar() { return ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero); }
   public static IntPtr Buscar(string t) { IntPtr r = IntPtr.Zero; EnumWindows((h, l) => { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.ToString() == t) { r = h; return false; } return true; }, IntPtr.Zero); return r; }
   public static int[] Sitio(IntPtr h) { RECT r; GetWindowRect(h, out r); return new[]{r.L, r.T, r.R - r.L, r.B - r.T}; }
 }
@@ -91,6 +97,24 @@ if ([Lab]::GetSystemMetrics(80) -ge 3) {
     foreach ($k in 'LabC', 'LabD', 'LabE') {
         $ahora = [Lab]::Sitio([Lab]::Buscar($k))
         Prueba "$k vuelve a su sitio tras desconectar y reconectar pantallas" (Cerca $ahora $sitios[$k]) ("$k=" + ($ahora -join ',') + ' esperado ' + ($sitios[$k] -join ','))
+    }
+
+    # 4) the same monitors arranged another way (here both virtual ones to the left of the main screen): windows follow their monitor
+    $x2 = $pantallas[1].Bounds.X; $x3 = $pantallas[2].Bounds.X; $ancho = $pantallas[1].Bounds.Width
+    $d2 = (-2 * $ancho) - $x2; $d3 = (-$ancho) - $x3   # shifts of the second and third monitors
+    [Lab]::Mover('\\.\DISPLAY2', -2 * $ancho, 0) | Out-Null; [Lab]::Mover('\\.\DISPLAY3', -$ancho, 0) | Out-Null
+    $r = [Lab]::Aplicar(); Anota "Monitores virtuales reordenados a la izquierda (codigo $r)"
+    Start-Sleep 30
+    $esperado = @{ LabC = $sitios.LabC; LabD = @(($sitios.LabD[0] + $d2), $sitios.LabD[1], 420, 300); LabE = @(($sitios.LabE[0] + $d3), $sitios.LabE[1], 420, 300) }
+    foreach ($k in 'LabC', 'LabD', 'LabE') {
+        $ahora = [Lab]::Sitio([Lab]::Buscar($k))
+        Prueba "$k sigue a su monitor al reordenar las pantallas" (Cerca $ahora $esperado[$k]) ("$k=" + ($ahora -join ',') + ' esperado ' + ($esperado[$k] -join ','))
+    }
+    [Lab]::Mover('\\.\DISPLAY2', $x2, 0) | Out-Null; [Lab]::Mover('\\.\DISPLAY3', $x3, 0) | Out-Null
+    [Lab]::Aplicar() | Out-Null; Start-Sleep 30
+    foreach ($k in 'LabC', 'LabD', 'LabE') {
+        $ahora = [Lab]::Sitio([Lab]::Buscar($k))
+        Prueba "$k vuelve con su monitor al recolocar las pantallas como estaban" (Cerca $ahora $sitios[$k]) ("$k=" + ($ahora -join ',') + ' esperado ' + ($sitios[$k] -join ','))
     }
 } else { Anota 'OMITIDO prueba de monitores: la VM tiene menos de tres pantallas' }
 

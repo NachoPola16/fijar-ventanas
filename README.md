@@ -39,7 +39,7 @@ The list shows each window's current title. Press **F2**, double-click or click 
 
 Desktop selections survive renaming and reordering of desktops. If you delete all desktops assigned to a rule, choose a new destination in the panel. Selecting **Todos los escritorios** uses Windows' native per-window pin. The app also imports existing native per-window pins.
 
-Rules survive a restart and are reapplied when the matching window appears. Enable startup at sign-in to make this automatic. Window positions and the order of overlapping windows are kept in memory for the current session, one set per monitor arrangement.
+Rules survive a restart and are reapplied when the matching window appears. Enable startup at sign-in to make this automatic. Window positions and the order of overlapping windows are kept in memory for the current session, one set per group of connected monitors, recognised by model and resolution rather than by where Windows places them.
 
 To keep a layout across restarts, use **Guardar disposición de ventanas** in the tray menu, and **Restaurar disposición guardada** to put the open windows back. It matches each window by program, window class and title, and leaves the ambiguous ones where they are.
 
