@@ -273,7 +273,7 @@ static class Pruebas {
         var handle = temporal.Handle;
         using (temporal) {
             nativas.Estado.Add(handle, false);
-            Verificar(gestor.DisponiblesParaAnclar().ContainsKey(handle), "se ofrece la ventana antes de cerrarse");
+            Hasta(() => gestor.DisponiblesParaAnclar().ContainsKey(handle), "se ofrece la ventana antes de cerrarse");   // a new window is briefly not offered
         }
         try {
             bool caducada = false;
@@ -406,6 +406,21 @@ static class Pruebas {
                 return r.Left == 120 && r.Top == 130 && r.Right - r.Left == 420;
             }, "la ventana recupera posicion y tamano");
             Verificar(disposicion.Restaurar("otros monitores", solo, "prueba") == -1, "sin datos para otra disposicion");
+
+            // A transient monitor arrangement must not overwrite the positions of the real one.
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 120, 130, 420, 260, 0x14);
+            Thread.Sleep(100);
+            disposicion.Apuntar("dos pantallas", solo);
+            Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 10, 20, 300, 200, 0x14);   // Windows crams it onto one screen
+            Thread.Sleep(100);
+            disposicion.Apuntar("una pantalla", solo);
+            Verificar(disposicion.Restaurar("dos pantallas", solo, "prueba") == 1, "las posiciones de dos pantallas siguen intactas");
+            Hasta(delegate {
+                RECT r;
+                Nat.GetWindowRect(ventana.Handle, out r);
+                return r.Left == 120 && r.Top == 130 && r.Right - r.Left == 420;
+            }, "se recupera la posicion de dos pantallas, no la de una");
+            Verificar(disposicion.Restaurar("una pantalla", solo, "prueba") == 1, "la disposicion de una pantalla se guarda aparte");
 
             // Minimized by something else while the screens were off: it comes back, once per sequence.
             Nat.ShowWindow(ventana.Handle, 6);

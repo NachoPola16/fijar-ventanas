@@ -4,14 +4,19 @@ Version 1.2.0 recovers window positions when the same monitors return, for pinne
 
 | Still to do | How to tell it works |
 | --- | --- |
-| **Check on real monitors**: unplug and replug, mixed DPI, sleep and wake, and a remote session with another resolution. | A transient single-screen state never overwrites the two-screen positions. |
+| **Check on real monitors**: unplug and replug, mixed DPI and a remote session with another resolution. Sleep and wake, minimized windows and positions kept per monitor arrangement are already checked (see below). | A transient single-screen state never overwrites the two-screen positions. |
 | **Match monitors by identity**, not only by their geometry. | Positions survive when Windows gives the same screens other coordinates. |
 | **Place a window when its app reopens**, per app, asking before an ambiguous match. | Reboot, open apps in another order, two windows of one app. |
 | **Preview and per-app exclusions** for the saved layout. | A window deliberately left out stays where it is. |
 
+## What is already checked
+
+- `linde\pruebas.ps1` keeps positions apart for each monitor arrangement: a transient one-screen state does not overwrite the two-screen positions.
+- `linde\pruebas-vm.ps1` runs the real `linde.exe` in the winlab Windows VM with simulated display sleep and wake: a window moved while the screens are off goes back, one minimized by something else comes back, and one the user minimized stays minimized. Passed on 11 December 2026.
+- Not possible in that VM: it offers a single 1280x800 mode, so it cannot unplug a monitor, mix DPI or change resolution. Those stay on the table above and need the physical setup.
+
 ## Smaller pending items
 
-- A **Start with Windows** switch in the settings window. Today only the installer sets it.
 - The panel is Spanish only.
 - Error message boxes still use the standard Windows style.
 - Publish a GitHub release for 1.1.0. Packages currently come from the Actions artifact.

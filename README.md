@@ -88,6 +88,8 @@ On 64-bit Windows, run these commands from the repository root in PowerShell. Us
 .\package.ps1
 ```
 
+`.\linde\pruebas-vm.ps1` checks display sleep and wake with the real executable inside a throwaway Windows VM; its header says how to run it.
+
 In a disposable interactive session, run `.\linde\pruebas.ps1 -Escritorios` to test desktop switching and window order. This option creates temporary desktops and switches between them. The default tests leave the active desktop in place.
 
 The build script uses the .NET Framework C# compiler included with Windows. Packaging also requires Inno Setup with x64 OS architecture support. Use `-InnoSetupCompiler` to pass the path to `ISCC.exe` if it is outside the standard locations. Both distributables are written to `dist\`.
