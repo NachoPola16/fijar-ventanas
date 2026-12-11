@@ -41,6 +41,11 @@ Type: filesandordirs; Name: "{app}\fijar-ventanas"
 Type: filesandordirs; Name: "{app}\pin-ventana"
 Type: files; Name: "{userstartup}\Fijar ventanas ancladas.lnk"
 
+[Registry]
+; Linde writes this value itself (Settings > Start Linde when signing in). Without this line it would stay
+; behind after uninstalling, pointing at an executable that no longer exists.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Linde"; ValueType: none; Flags: uninsdeletevalue dontcreatekey
+
 [Files]
 Source: "{#PackageStage}\linde\linde.exe"; DestDir: "{app}\linde"; Flags: ignoreversion
 Source: "{#PackageStage}\linde-pin\linde-pin.exe"; DestDir: "{app}\linde-pin"; Flags: ignoreversion

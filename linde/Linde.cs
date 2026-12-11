@@ -118,6 +118,7 @@ class Principal : Form {
         escritorios = new Escritorios();
         gestor = new GestorReglas(escritorios, ConsultarAnclaje, CambiarAnclaje);
         ajustes = Ajustes.Cargar(Rutas.Ajustes);
+        InicioWindows.Actualizar();
         bandeja = new Bandeja(gestor, escritorios, ajustes, GuardarAjustes);
         bandeja.Disposicion(GuardarDisposicion, RestaurarDisposicion);
         AplicarAjustes();
@@ -130,7 +131,12 @@ class Principal : Form {
         Log("Arrancado. Monitores: " + Firma() + ". COM " + (pins != null ? "ok" : "NO disponible"));
     }
     void GuardarAjustes(Ajustes nuevos) {
-        nuevos.Guardar(Rutas.Ajustes);   // if this throws, nothing changes
+        bool inicioAnterior = ajustes.Inicio;
+        if (nuevos.Inicio != inicioAnterior && InicioWindows.Establecer(nuevos.Inicio) != nuevos.Inicio)
+            throw new InvalidOperationException("Windows no ha permitido cambiar el inicio con Windows.");
+        try { nuevos.Guardar(Rutas.Ajustes); }   // if this throws, nothing changes
+        catch { if (nuevos.Inicio != inicioAnterior) InicioWindows.Establecer(inicioAnterior); throw; }
+        ajustes.Inicio = nuevos.Inicio;
         ajustes.Atajo = nuevos.Atajo;
         ajustes.Orden = nuevos.Orden;
         ajustes.Monitores = nuevos.Monitores;

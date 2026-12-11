@@ -366,6 +366,30 @@ static class Pruebas {
         Console.WriteLine("OK settings persistence");
     }
 
+    static void InicioConWindows(string carpeta) {
+        string valor = InicioWindows.Valor, acceso = InicioWindows.Acceso;
+        InicioWindows.Valor = "Linde.Prueba";
+        InicioWindows.Acceso = Path.Combine(carpeta, "inicio.lnk");   // never the real Startup shortcut
+        try {
+            Verificar(!InicioWindows.Activo(), "empieza desactivado");
+            Verificar(InicioWindows.Establecer(true), "se activa");
+            Verificar(Ajustes.Cargar(Path.Combine(carpeta, "no-existe.xml")).Inicio, "los ajustes reflejan el inicio activado");
+            using (var clave = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                Verificar((string)clave.GetValue("Linde.Prueba") == InicioWindows.Comando() && InicioWindows.Comando().EndsWith("\" --bandeja"),
+                    "el comando va entrecomillado y arranca en la bandeja");
+            File.WriteAllText(InicioWindows.Acceso, "");
+            Verificar(!InicioWindows.Establecer(false) && !File.Exists(InicioWindows.Acceso), "al desactivar se quitan el valor y el acceso directo");
+            File.WriteAllText(InicioWindows.Acceso, "");
+            Verificar(InicioWindows.Activo(), "el acceso directo del instalador cuenta como activado");
+            InicioWindows.Establecer(false);
+        } finally {
+            InicioWindows.Establecer(false);
+            InicioWindows.Valor = valor;
+            InicioWindows.Acceso = acceso;
+        }
+        Console.WriteLine("OK start with Windows");
+    }
+
     static void PosicionesDeVentanas(string ruta) {
         var disposicion = new Disposicion();
         using (var ventana = new ProcesoVentana("Posicion")) {
@@ -428,6 +452,7 @@ static class Pruebas {
                 QuitarAntesDelPrimerCiclo(escritorios, Path.Combine(args[0], "atajo.xml"));
                 AnclarDesdeSelector(escritorios, Path.Combine(args[0], "selector.xml"));
                 AjustesPersistentes(Path.Combine(args[0], "ajustes.xml"));
+                InicioConWindows(args[0]);
                 PosicionesDeVentanas(Path.Combine(args[0], "disposicion.xml"));
                 var gestor = new GestorReglas(escritorios, h => false, (h, valor) => true, Path.Combine(args[0], "panel.xml"));
                 using (var bandeja = new Bandeja(gestor, escritorios)) {
