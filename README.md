@@ -45,7 +45,7 @@ To keep a layout across restarts, use **Guardar disposición de ventanas** in th
 
 ## Settings
 
-Click **Ajustes…** in the panel or in the tray menu. The first three are on by default, and changes apply when you click **Guardar cambios**.
+Click **Ajustes…** in the panel or in the tray menu. The first three are on by default (starting with Windows reflects what is set now), and changes apply when you click **Guardar cambios**.
 
 | Setting | When it is off |
 | --- | --- |
@@ -53,6 +53,7 @@ Click **Ajustes…** in the panel or in the tray menu. The first three are on by
 | **Recordar el orden de las ventanas por escritorio** | Linde leaves the front-to-back order to Windows when you switch desktops. |
 | **Recuperar la posición al reconectar pantallas** | Linde does not move windows after a display or unlock event. |
 | **Recuperar también las ventanas sin anclar** (off by default) | Linde only recovers pinned windows. Turn it on to recover every window, and then use it instead of other layout managers. |
+| **Iniciar Linde al entrar en Windows** | Linde does not start by itself. It is kept in your user's `Run` key (Task Manager > Startup shows it), and the installer's Startup shortcut counts as on. Turning it off removes both. |
 
 ## Use with PersistentWindows
 
@@ -67,7 +68,7 @@ Start with the defaults. Try a display sleep/wake cycle with one pinned window a
 - **I cannot find the panel.** Open Linde from Start or run the executable again. Sign-in starts it quietly. The tray icon may be under Windows' **Show hidden icons** arrow. Closing the panel keeps the resident running. **Salir** in its tray menu exits it.
 - **The shortcut does nothing.** Check that the resident is running, try with an ordinary window such as Notepad, then look for a shortcut conflict in the log. The app provides Win+Alt+A itself. If you use an existing PowerToys Keyboard Manager mapping, point it at the packaged `linde-pin\linde-pin.exe`.
 - **A desktop disappeared.** Choose an existing desktop in the panel. A large Windows update can also change the undocumented shell interfaces the app uses. Include the Windows build from `winver` when reporting issues.
-- **A window moved after wake.** The final restore pass runs about 20 seconds after the display event. Compare its final placement with other window managers enabled. To exercise the restore sequence, run `linde.exe --simular apagar` followed by `linde.exe --simular encender`.
+- **A window moved after wake.** The final restore pass runs about 20 seconds after the display event. Compare its final placement with other window managers enabled. A pinned window that was minimized while the screens were off is brought back once per recovery; one you minimized yourself stays minimized. The log line `Se minimiza` says which program was in the foreground when something minimized a window. To exercise the restore sequence, run `linde.exe --simular apagar` followed by `linde.exe --simular encender`.
 
 ## Local data and privacy
 
