@@ -382,6 +382,29 @@ static class Pruebas {
                 return r.Left == 120 && r.Top == 130 && r.Right - r.Left == 420;
             }, "la ventana recupera posicion y tamano");
             Verificar(disposicion.Restaurar("otros monitores", solo, "prueba") == -1, "sin datos para otra disposicion");
+
+            // Minimized by something else while the screens were off: it comes back, once per sequence.
+            Nat.ShowWindow(ventana.Handle, 6);
+            Thread.Sleep(150);
+            Verificar(Nat.IsIconic(ventana.Handle), "la ventana queda minimizada");
+            disposicion.Restaurar("prueba", solo, "x pasada 1");
+            Hasta(delegate { return !Nat.IsIconic(ventana.Handle); }, "una ventana minimizada sin querer vuelve");
+            Nat.ShowWindow(ventana.Handle, 6);
+            Thread.Sleep(150);
+            disposicion.Restaurar("prueba", solo, "x pasada 2");
+            Thread.Sleep(300);
+            Verificar(Nat.IsIconic(ventana.Handle), "no se desminimiza dos veces en la misma secuencia");
+
+            // Minimized by the user before the pause: it stays that way.
+            Nat.ShowWindow(ventana.Handle, 4);
+            Thread.Sleep(150);
+            disposicion.Apuntar("prueba", solo);
+            Nat.ShowWindow(ventana.Handle, 6);
+            Thread.Sleep(150);
+            disposicion.Apuntar("prueba", solo);
+            disposicion.Restaurar("prueba", solo, "y pasada 1");
+            Thread.Sleep(300);
+            Verificar(Nat.IsIconic(ventana.Handle), "una ventana minimizada a proposito se queda minimizada");
         }
         Console.WriteLine("OK window positions");
     }
