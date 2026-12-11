@@ -57,6 +57,9 @@ static class Nat {
     [DllImport("wtsapi32.dll")] internal static extern bool WTSRegisterSessionNotification(IntPtr h, int flags);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
+    internal delegate void WinEventProc(IntPtr hook, uint type, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] internal static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventProc callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(IntPtr hook);
 }
 
 class Principal : Form {
@@ -92,6 +95,8 @@ class Principal : Form {
     readonly uint msgAnclar = Nat.RegisterWindowMessage("Linde.Alternar.v2");
     readonly uint msgConsultar = Nat.RegisterWindowMessage("Linde.Consultar.v1");
     readonly uint msgRespuesta = Nat.RegisterWindowMessage("Linde.Respuesta.v1");
+    readonly Nat.WinEventProc eventoMinimizar;
+    IntPtr hookMinimizar;
     readonly DateTime inicio = DateTime.Now;
     int pasadaSiguiente = -1; DateTime eventoEn = DateTime.MinValue; string motivo = "";
     static readonly string LogPath = Rutas.Log;
@@ -120,6 +125,8 @@ class Principal : Form {
         // Reacts to a desktop change made with the mouse, Task View or a gesture without waiting for the next pass.
         vigia.Interval = 30; vigia.Tick += delegate { Vigilar(); }; vigia.Start();
         atajoEscritorios = new AtajoEscritorios(InterceptarCambio);
+        eventoMinimizar = AlMinimizar;
+        hookMinimizar = Nat.SetWinEventHook(0x16, 0x16, IntPtr.Zero, eventoMinimizar, 0, 0, 2);   // EVENT_SYSTEM_MINIMIZESTART
         Log("Arrancado. Monitores: " + Firma() + ". COM " + (pins != null ? "ok" : "NO disponible"));
     }
     void GuardarAjustes(Ajustes nuevos) {
@@ -145,6 +152,21 @@ class Principal : Form {
         }
     }
     protected override void SetVisibleCore(bool v) { base.SetVisibleCore(false); }
+
+    // Leaves a trace of who minimizes a followed window, to tell Windows from another layout manager.
+    void AlMinimizar(IntPtr hook, uint tipo, IntPtr ventana, int objeto, int hijo, uint hilo, uint momento) {
+        try {
+            if (objeto != 0 || gestor == null || !gestor.Activas.Contains(ventana)) return;
+            var texto = new StringBuilder(256);
+            Nat.GetWindowText(ventana, texto, texto.Capacity);
+            string primerPlano = "?";
+            uint pid;
+            Nat.GetWindowThreadProcessId(Nat.GetForegroundWindow(), out pid);
+            try { primerPlano = Process.GetProcessById((int)pid).ProcessName; } catch (Exception) { }
+            Log("Se minimiza '" + texto + "' (pantallas apagadas: " + (apagadas ? "si" : "no") +
+                ", recolocando: " + (pasadaSiguiente >= 0 ? "si" : "no") + ", primer plano: " + primerPlano + ")");
+        } catch (Exception) { }
+    }
 
     void InitCom() {
         try {
@@ -184,6 +206,7 @@ class Principal : Form {
             if (atajoRegistrado && IsHandleCreated) Nat.UnregisterHotKey(Handle, IdAtajo);
             tick.Dispose();
             vigia.Dispose();
+            if (hookMinimizar != IntPtr.Zero) Nat.UnhookWinEvent(hookMinimizar);
             if (atajoEscritorios != null) atajoEscritorios.Dispose();
             if (gestor != null) gestor.Soltar();
             if (bandeja != null) bandeja.Dispose();
@@ -213,11 +236,15 @@ class Principal : Form {
 
     void Vigilar() {
         try {
-            if (!gestor.HayLimitadas) return;
-            Guid actual = escritorios.Actual();
-            if (actual == Guid.Empty || actual == escritorioVisto) return;
-            escritorioVisto = actual;
-            gestor.Reaplicar();
+            if (gestor.HayLimitadas) {
+                Guid actual = escritorios.Actual();
+                if (actual != Guid.Empty && actual != escritorioVisto) {
+                    escritorioVisto = actual;
+                    gestor.Reaplicar();
+                }
+            }
+            // Puts the remembered window order back as soon as the new desktop is on screen.
+            escritorios.Seguir(gestor.Activas);
         } catch (Exception ex) { Log("Error al seguir el escritorio: " + ex.Message); }
     }
 
@@ -251,7 +278,7 @@ class Principal : Form {
             if (firma != firmaVista) { firmaVista = firma; firmaDesde = DateTime.Now; Log("Monitores: " + firma); }
             if ((DateTime.Now - firmaDesde).TotalSeconds < 5) return;   // la configuracion acaba de cambiar: esperar
             disposicion.Apuntar(firma, Seguidas());
-        } catch (Exception ex) { Log("Error en el ciclo: " + ex.Message); }
+        } catch (Exception ex) { Log("Error en el ciclo: " + ex); }
     }
     int cuenta = 0;
 

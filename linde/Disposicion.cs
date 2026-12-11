@@ -11,13 +11,15 @@ sealed class Disposicion {
     sealed class Sitio {
         public int L, T, W, H;
         public bool Maximizada;
+        public bool Minimizada;          // it was minimized the last time it was seen (the user's choice, not ours to undo)
         public WINDOWPLACEMENT Wp;
         public string Exe, Clase, Titulo;
         public uint Pid;
     }
 
     readonly Dictionary<string, Dictionary<long, Sitio>> memoria = new Dictionary<string, Dictionary<long, Sitio>>();
-    readonly uint procesoPropio = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+    readonly HashSet<long> desminimizadas = new HashSet<long>();   // already brought back during this recovery sequence
+    readonly uint procesoPropio =(uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acceso, bool heredar, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
@@ -83,7 +85,11 @@ sealed class Disposicion {
         if (!memoria.TryGetValue(firma, out sitios)) memoria[firma] = sitios = new Dictionary<long, Sitio>();
         foreach (IntPtr h in Ventanas(incluir)) {
             var nuevo = Leer(h);
-            if (nuevo == null) continue;      // minimized: keep the last good place
+            if (nuevo == null) {              // minimized: keep the last good place, but remember it was minimized
+                Sitio previo;
+                if (Nat.IsIconic(h) && sitios.TryGetValue(h.ToInt64(), out previo)) previo.Minimizada = true;
+                continue;
+            }
             Nat.GetWindowThreadProcessId(h, out nuevo.Pid);
             Sitio anterior;
             bool conocida = sitios.TryGetValue(h.ToInt64(), out anterior) && anterior.Pid == nuevo.Pid;
@@ -99,7 +105,16 @@ sealed class Disposicion {
         }
     }
 
-    static bool Colocar(IntPtr h, Sitio s) {
+    // desminimizar: bring back a window that something minimized behind the user's back (once per recovery sequence).
+    static bool Colocar(IntPtr h, Sitio s, bool desminimizar = false) {
+        if (Nat.IsIconic(h) && desminimizar && !s.Minimizada) {
+            IntPtr foco = Nat.GetForegroundWindow();
+            var wp = s.Wp;
+            wp.showCmd = s.Maximizada ? 3 : 4;               // SW_MAXIMIZE or SW_SHOWNOACTIVATE
+            bool hecho = Nat.SetWindowPlacement(h, ref wp);
+            if (foco != IntPtr.Zero && foco != h) Nat.SetForegroundWindow(foco);
+            return hecho;
+        }
         if (Nat.IsIconic(h)) {
             // Stays minimized; only the place it will come back to changes.
             var wp = s.Wp;
@@ -134,12 +149,19 @@ sealed class Disposicion {
         Dictionary<long, Sitio> sitios;
         if (!memoria.TryGetValue(firma, out sitios) || sitios.Count == 0) return -1;
         int movidas = 0;
+        if (porque.EndsWith("pasada 1", StringComparison.Ordinal)) desminimizadas.Clear();
         foreach (IntPtr h in Ventanas(incluir)) {
             Sitio sitio;
             uint pid;
             Nat.GetWindowThreadProcessId(h, out pid);
             if (!sitios.TryGetValue(h.ToInt64(), out sitio) || sitio.Pid != pid) continue;
-            if (!Colocar(h, sitio)) continue;
+            bool minimizada = Nat.IsIconic(h);
+            bool volver = minimizada && !sitio.Minimizada && !desminimizadas.Contains(h.ToInt64());
+            if (!Colocar(h, sitio, volver)) continue;
+            if (volver) {
+                desminimizadas.Add(h.ToInt64());
+                Principal.Log("[" + porque + "] desminimiza '" + sitio.Titulo + "'");
+            }
             movidas++;
             Principal.Log("[" + porque + "] recoloca '" + sitio.Titulo + "' -> " + sitio.L + "," + sitio.T + " " + sitio.W + "x" + sitio.H);
         }

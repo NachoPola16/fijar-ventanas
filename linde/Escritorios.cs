@@ -244,8 +244,26 @@ sealed class Escritorios : IDisposable {
         try {
             // Consultar sin caché para no guardar en el escritorio de salida el orden del destino.
             leerActual = DateTime.MinValue;
-            if (SeguirEscritorio() && !pendiente) Capturar();
+            AlLlegar(true);
         } catch (Exception ex) { Principal.Log("Orden al cambiar el foco: " + ex.Message); }
+        finally { procesandoFoco = false; }
+    }
+
+    // On arriving at another desktop the order is put back at once; the two later checks in Ciclo remain as a safety net.
+    void AlLlegar(bool capturar) {
+        var antes = enPantalla;
+        if (!SeguirEscritorio()) return;
+        if (enPantalla != antes) RestaurarOrden(gestionadas);
+        else if (capturar && !pendiente) Capturar();
+    }
+
+    // Called often (every 30 ms) so a desktop change is noticed even without a focus event.
+    public void Seguir(HashSet<IntPtr> managed) {
+        gestionadas = managed;
+        if (!recordarOrden || congelado || leyendoOrden || procesandoFoco || managed.Count == 0) return;
+        procesandoFoco = true;
+        try { AlLlegar(false); }
+        catch (Exception ex) { Principal.Log("Orden al seguir el escritorio: " + ex.Message); }
         finally { procesandoFoco = false; }
     }
 
