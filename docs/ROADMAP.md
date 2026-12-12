@@ -1,11 +1,11 @@
 # Restoring a whole desktop layout
 
-Version 1.2.0 recovers window positions when the same monitors return, for pinned windows or (opt-in) for every window, and can save a layout from the tray menu and restore it after a restart.
+Version 1.2.0 recovers window positions when the same monitors return, for pinned windows or (opt-in) for every window, and can save a layout from the tray menu and restore it after a restart. Version 1.3.0 puts a window back where it was, and on the desktop it was on, when its app opens it again.
 
 | Still to do | How to tell it works |
 | --- | --- |
 | **Check on real monitors**: mixed DPI, a remote session with another resolution and the physical cables. Sleep and wake, unplug and replug, minimized windows and positions kept per monitor arrangement are already checked (see below). | A transient single-screen state never overwrites the two-screen positions. |
-| **Place a window when its app reopens**, per app, asking before an ambiguous match. | Reboot, open apps in another order, two windows of one app. |
+| **Try placing windows as apps reopen** in real use: an app that reopens several windows by itself (VS Code, Firefox) should get each one back in its own place and on its own desktop, asking before an ambiguous match. | Reboot, open apps in another order, two windows of one app on different desktops. |
 | **Preview and per-app exclusions** for the saved layout. | A window deliberately left out stays where it is. |
 
 ## What is already checked
@@ -17,6 +17,7 @@ Version 1.2.0 recovers window positions when the same monitors return, for pinne
 
 - Monitors are recognised by model (the EDID manufacturer and product) and resolution, not by where Windows puts them. Each saved position remembers its monitor and the corner of that monitor, so the same screens in another arrangement still get their windows back (unit tests in `pruebas.ps1`; the VM with two identical virtual monitors tells them apart as `#1` and `#2`). Two identical monitors are told apart by their order from the left: swapping them swaps their windows. Layouts saved by earlier versions are still used when no saved layout matches the new signature.
 - In the VM, Windows itself already moves windows with their monitors when the arrangement changes, so that test guards against regressions; the translation is proved by the unit tests.
+- The saved layout remembers each window's virtual desktop, and the tests cover the matching an app reopening a window uses: each saved place goes to one window only, so two windows of the same program opened at once take different places, and a layout saved by an earlier version (no desktop) still moves windows without touching their desktops.
 
 ## Smaller pending items
 

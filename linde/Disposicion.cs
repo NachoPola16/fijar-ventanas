@@ -8,7 +8,7 @@ using System.Xml;
 
 // Positions of application windows, remembered per monitor arrangement, and saved layouts.
 sealed class Disposicion {
-    sealed class Sitio {
+    internal sealed class Sitio {
         public int L, T, W, H;
         public bool Maximizada;
         public bool Minimizada;          // it was minimized the last time it was seen (the user's choice, not ours to undo)
@@ -17,6 +17,7 @@ sealed class Disposicion {
         public uint Pid;
         public string Mon;               // identity of the monitor the window was on (null in layouts saved by earlier versions)
         public int Ox, Oy;               // where that monitor's top-left corner was then
+        public Guid Escritorio;          // virtual desktop it was on (empty in layouts saved by earlier versions)
 
         // The same place after its monitor moved by (dx, dy) in the virtual screen.
         public Sitio Desplazado(int dx, int dy) {
@@ -31,6 +32,11 @@ sealed class Disposicion {
     readonly Dictionary<string, Dictionary<long, Sitio>> memoria = new Dictionary<string, Dictionary<long, Sitio>>();
     // Where the connected monitors are; tests replace it.
     public Func<List<Pantalla>> FuentePantallas = Pantallas.Leer;
+    // The virtual desktop of a window, and the way back to it; tests replace them.
+    public Func<IntPtr, Guid> EscritorioDe = delegate { return Guid.Empty; };
+    public Func<IntPtr, Guid, bool> MoverAEscritorio = delegate { return false; };
+    public Func<IntPtr, bool> MoverEscritorio = delegate { return true; };   // false for pinned windows, whose pins decide
+    readonly Dictionary<string, long> duenios = new Dictionary<string, long>();   // saved place -> the window that took it
     readonly HashSet<long> desminimizadas = new HashSet<long>();   // already brought back during this recovery sequence
     readonly uint procesoPropio =(uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
@@ -95,6 +101,47 @@ sealed class Disposicion {
         var p = pantallas.Find(x => x.Id == s.Mon);
         if (p == null || (p.R.Left == s.Ox && p.R.Top == s.Oy)) return s;
         return s.Desplazado(p.R.Left - s.Ox, p.R.Top - s.Oy);
+    }
+
+    // Saved entries for this arrangement. Layouts saved by earlier versions are keyed by coordinates:
+    // they are used when nothing matches the monitors' identities.
+    List<Sitio> LeerGuardadas(string ruta, string firma, List<Pantalla> pantallas) {
+        var guardadas = new List<Sitio>();
+        if (!File.Exists(ruta)) return guardadas;
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.Load(ruta);
+        string antigua = Pantallas.FirmaGeometrica(pantallas);
+        bool conIdentidad = false;
+        foreach (XmlElement grupo in doc.DocumentElement.SelectNodes("monitores"))
+            if (grupo.GetAttribute("firma") == firma) conIdentidad = true;
+        foreach (XmlElement grupo in doc.DocumentElement.SelectNodes("monitores")) {
+            if (grupo.GetAttribute("firma") != (conIdentidad ? firma : antigua)) continue;
+            foreach (XmlElement nodo in grupo.SelectNodes("ventana")) {
+                var s = new Sitio {
+                    Exe = nodo.GetAttribute("exe"), Clase = nodo.GetAttribute("clase"), Titulo = nodo.GetAttribute("titulo")
+                };
+                if (nodo.HasAttribute("escritorio")) {
+                    Guid id;
+                    if (Guid.TryParse(nodo.GetAttribute("escritorio"), out id)) s.Escritorio = id;
+                }
+                var n = Array.ConvertAll(nodo.GetAttribute("sitio").Split(','), v => int.Parse(v, CultureInfo.InvariantCulture));
+                s.L = n[0]; s.T = n[1]; s.W = n[2]; s.H = n[3]; s.Maximizada = n[4] == 1;
+                s.Wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+                s.Wp.showCmd = 1;
+                s.Wp.rcNormalPosition = new RECT { Left = n[5], Top = n[6], Right = n[7], Bottom = n[8] };
+                if (nodo.HasAttribute("monitor") && nodo.HasAttribute("origen")) {
+                    var o = Array.ConvertAll(nodo.GetAttribute("origen").Split(','), v => int.Parse(v, CultureInfo.InvariantCulture));
+                    s.Mon = nodo.GetAttribute("monitor"); s.Ox = o[0]; s.Oy = o[1];
+                }
+                guardadas.Add(s);
+            }
+        }
+        return guardadas;
+    }
+
+    // One saved place, told apart from the others by everything the layout stores about it.
+    static string Clave(Sitio s) {
+        return s.Exe + "|" + s.Clase + "|" + s.Titulo + "|" + s.L + "," + s.T + "," + s.W + "x" + s.H;
     }
 
     static Sitio Leer(IntPtr h) {
@@ -225,6 +272,8 @@ sealed class Disposicion {
                 nodo.SetAttribute("monitor", s.Mon);
                 nodo.SetAttribute("origen", Numeros(s.Ox, s.Oy));
             }
+            var escritorio = EscritorioDe(h);
+            if (escritorio != Guid.Empty) nodo.SetAttribute("escritorio", escritorio.ToString("D"));
             var r = s.Wp.rcNormalPosition;
             nodo.SetAttribute("sitio", Numeros(s.L, s.T, s.W, s.H, s.Maximizada ? 1 : 0, r.Left, r.Top, r.Right, r.Bottom));
             grupo.AppendChild(nodo);
@@ -245,36 +294,9 @@ sealed class Disposicion {
 
     // Matches saved entries to open windows by program, window class and title. Ambiguous ones stay put.
     public int RestaurarGuardada(string ruta, string firma) {
-        if (!File.Exists(ruta)) return -1;
-        var doc = new XmlDocument { XmlResolver = null };
-        doc.Load(ruta);
-        var guardadas = new List<Sitio>();
         var pantallas = FuentePantallas();
-        // Layouts saved by earlier versions are keyed by the monitors' coordinates: they are used when nothing matches the identities.
-        string antigua = Pantallas.FirmaGeometrica(pantallas);
-        bool conIdentidad = false;
-        foreach (XmlElement grupo in doc.DocumentElement.SelectNodes("monitores"))
-            if (grupo.GetAttribute("firma") == firma) conIdentidad = true;
-        foreach (XmlElement grupo in doc.DocumentElement.SelectNodes("monitores")) {
-            if (grupo.GetAttribute("firma") != (conIdentidad ? firma : antigua)) continue;
-            foreach (XmlElement nodo in grupo.SelectNodes("ventana")) {
-                var n = Array.ConvertAll(nodo.GetAttribute("sitio").Split(','), v => int.Parse(v, CultureInfo.InvariantCulture));
-                var s = new Sitio {
-                    Exe = nodo.GetAttribute("exe"), Clase = nodo.GetAttribute("clase"), Titulo = nodo.GetAttribute("titulo"),
-                    L = n[0], T = n[1], W = n[2], H = n[3], Maximizada = n[4] == 1
-                };
-                s.Wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
-                s.Wp.showCmd = 1;
-                s.Wp.rcNormalPosition = new RECT { Left = n[5], Top = n[6], Right = n[7], Bottom = n[8] };
-                if (nodo.HasAttribute("monitor") && nodo.HasAttribute("origen")) {
-                    var o = Array.ConvertAll(nodo.GetAttribute("origen").Split(','), v => int.Parse(v, CultureInfo.InvariantCulture));
-                    s.Mon = nodo.GetAttribute("monitor"); s.Ox = o[0]; s.Oy = o[1];
-                }
-                guardadas.Add(s);
-            }
-        }
+        var guardadas = LeerGuardadas(ruta, firma, pantallas);
         if (guardadas.Count == 0) return -1;
-
         var abiertas = new Dictionary<IntPtr, Sitio>();
         foreach (IntPtr h in Ventanas(delegate { return true; })) {
             uint pid;
@@ -295,11 +317,49 @@ sealed class Disposicion {
                         (!conTitulo || otra.Titulo == viva.Titulo)) rivales++;
                 if (rivales != 1) continue;
                 if (Colocar(h, Desplazar(posibles[0], pantallas))) movidas++;
+                if (MoverEscritorio(h) && posibles[0].Escritorio != Guid.Empty)
+                    MoverAEscritorio(h, posibles[0].Escritorio);
+                duenios[Clave(posibles[0])] = h.ToInt64();
                 guardadas.Remove(posibles[0]);
                 abiertas.Remove(h);
             }
         }
         return movidas;
+    }
+
+    // Saved places a window opening now could take, leaving out the ones another live window already took.
+    public List<Sitio> Candidatas(string ruta, string firma, IntPtr h) {
+        var candidatas = new List<Sitio>();
+        if (!Nat.IsWindow(h) || !Elegible(h)) return candidatas;
+        var guardadas = LeerGuardadas(ruta, firma, FuentePantallas());
+        if (guardadas.Count == 0) return candidatas;
+        uint pid;
+        Nat.GetWindowThreadProcessId(h, out pid);
+        string exe = Exe(pid), clase = Clase(h), titulo = Titulo(h);
+        var iguales = guardadas.FindAll(s => s.Exe.Equals(exe, StringComparison.OrdinalIgnoreCase) && s.Clase == clase);
+        var mismoTitulo = iguales.FindAll(s => s.Titulo == titulo);   // the title only tells identical programs apart
+        if (mismoTitulo.Count > 0) iguales = mismoTitulo;
+        foreach (string clave in new List<string>(duenios.Keys))
+            if (!Nat.IsWindow(new IntPtr(duenios[clave]))) duenios.Remove(clave);
+        foreach (var s in iguales) {
+            long dueno;
+            if (duenios.TryGetValue(Clave(s), out dueno) && dueno != h.ToInt64()) continue;
+            candidatas.Add(s);
+        }
+        return candidatas;
+    }
+
+    // Puts a window that just opened where it was, and back on its virtual desktop when its pins allow it.
+    public bool ColocarAlAbrir(IntPtr h, Sitio guardada, bool moverEscritorio) {
+        var sitio = Desplazar(guardada, FuentePantallas());
+        bool movida = Colocar(h, sitio);
+        bool volvio = true;
+        if (moverEscritorio && guardada.Escritorio != Guid.Empty)
+            volvio = MoverAEscritorio(h, guardada.Escritorio);
+        duenios[Clave(guardada)] = h.ToInt64();
+        Principal.Log("Se coloca al abrir: '" + guardada.Titulo + "' -> " + sitio.L + "," + sitio.T + " " + sitio.W + "x" + sitio.H +
+            (moverEscritorio && guardada.Escritorio != Guid.Empty && !volvio ? " (no se pudo devolver a su escritorio)" : ""));
+        return movida || (moverEscritorio && guardada.Escritorio != Guid.Empty && volvio);
     }
 }
 

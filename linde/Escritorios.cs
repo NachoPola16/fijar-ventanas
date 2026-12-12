@@ -166,6 +166,17 @@ sealed class Escritorios : IDisposable {
         } catch (COMException ex) { Fallo(ex); return false; }
     }
 
+    // The desktop the window is on, wherever it is (the current one or not).
+    public Guid De(IntPtr hwnd) {
+        if (!Conectar()) return Guid.Empty;
+        try {
+            Guid desktop;
+            int hr = publico.GetWindowDesktopId(hwnd, out desktop);
+            if (ConexionPerdida(hr)) Marshal.ThrowExceptionForHR(hr);
+            return hr == 0 ? desktop : Guid.Empty;
+        } catch (COMException ex) { Fallo(ex); return Guid.Empty; }
+    }
+
     static bool ConexionPerdida(int hr) {
         uint codigo = (uint)hr;
         return codigo == 0x80010108 || codigo == 0x800706BA || codigo == 0x800706BE || codigo == 0x80010012;

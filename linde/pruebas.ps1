@@ -356,8 +356,9 @@ static class Pruebas {
 
     static void AjustesPersistentes(string ruta) {
         var inicial = Ajustes.Cargar(ruta);
-        Verificar(inicial.Atajo && inicial.Orden && inicial.Monitores, "sin archivo todo queda activado");
-        new Ajustes { Atajo = false, Monitores = false }.Guardar(ruta);
+        Verificar(inicial.Atajo && inicial.Orden && inicial.Monitores && inicial.Colocar, "sin archivo todo queda activado");
+        new Ajustes { Atajo = false, Monitores = false, Colocar = false }.Guardar(ruta);
+        Verificar(!Ajustes.Cargar(ruta).Colocar, "el ajuste de colocar al abrirse se guarda");
         new Ajustes { Atajo = false, Orden = false }.Guardar(ruta);
         var leidos = Ajustes.Cargar(ruta);
         Verificar(!leidos.Atajo && !leidos.Orden && leidos.Monitores, "los ajustes se guardan y se reemplazan");
@@ -449,12 +450,18 @@ static class Pruebas {
             disposicion.FuentePantallas = Pantallas.Leer;
 
             // Saved layouts: identity, and the older coordinate-based ones.
+            var escritorio = new Guid("11111111-2222-3333-4444-555555555555");
+            var devueltas = new List<Guid>();
+            disposicion.EscritorioDe = delegate { return escritorio; };
+            disposicion.MoverAEscritorio = delegate (IntPtr h, Guid id) { devueltas.Add(id); return true; };
             string archivo = Path.ChangeExtension(ruta, ".guardada.xml");
             if (File.Exists(archivo)) File.Delete(archivo);
             Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 220, 230, 400, 250, 0x14);
             Thread.Sleep(100);
             Verificar(disposicion.Guardar(archivo, Pantallas.Firma(reales)) >= 1, "se guarda la disposicion");
             Verificar(File.ReadAllText(archivo).Contains("monitor=\"" + reales[0].Id + "\""), "la disposicion guardada recuerda el monitor");
+            Verificar(File.ReadAllText(archivo).Contains("escritorio=\"" + escritorio.ToString("D") + "\""),
+                "la disposicion guardada recuerda el escritorio virtual");
             disposicion.FuentePantallas = delegate { return movidos(25, 15); };
             Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 10, 10, 400, 250, 0x14);
             Thread.Sleep(100);
@@ -464,10 +471,13 @@ static class Pruebas {
                 Nat.GetWindowRect(ventana.Handle, out r);
                 return r.Left == 245 && r.Top == 245;
             }, "la disposicion guardada se traslada a donde esta ahora el monitor");
+            Verificar(devueltas.Contains(escritorio), "la disposicion guardada devuelve la ventana a su escritorio");
             disposicion.FuentePantallas = Pantallas.Leer;
-            var antigua = File.ReadAllText(archivo).Replace(" monitor=\"" + reales[0].Id + "\"", "");
+            var antigua = File.ReadAllText(archivo).Replace(" monitor=\"" + reales[0].Id + "\"", "")
+                .Replace(" escritorio=\"" + escritorio.ToString("D") + "\"", "");
             foreach (var p in reales) antigua = antigua.Replace(Pantallas.Firma(reales), Pantallas.FirmaGeometrica(reales));
             File.WriteAllText(archivo, antigua);
+            int devueltasAntes = devueltas.Count;
             Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 10, 10, 400, 250, 0x14);
             Thread.Sleep(100);
             Verificar(disposicion.RestaurarGuardada(archivo, Pantallas.Firma(reales)) >= 1, "una disposicion de antes (por coordenadas) sigue sirviendo");
@@ -476,6 +486,7 @@ static class Pruebas {
                 Nat.GetWindowRect(ventana.Handle, out r);
                 return r.Left == 220 && r.Top == 230;
             }, "la disposicion antigua devuelve la ventana a sus coordenadas");
+            Verificar(devueltas.Count == devueltasAntes, "una disposicion sin escritorio no mueve la ventana de escritorio");
             File.Delete(archivo);
 
             // Minimized by something else while the screens were off: it comes back, once per sequence.
@@ -500,6 +511,33 @@ static class Pruebas {
             disposicion.Restaurar("prueba", solo, "y pasada 1");
             Thread.Sleep(300);
             Verificar(Nat.IsIconic(ventana.Handle), "una ventana minimizada a proposito se queda minimizada");
+
+            // An app reopening two windows: every saved place goes to one window only.
+            string reparto = Path.ChangeExtension(ruta, ".reparto.xml");
+            if (File.Exists(reparto)) File.Delete(reparto);
+            using (var otra = new ProcesoVentana("Posicion")) {
+                Nat.ShowWindow(ventana.Handle, 4);   // the test above left it minimized
+                Nat.SetWindowPos(ventana.Handle, IntPtr.Zero, 120, 130, 420, 260, 0x14);
+                Nat.SetWindowPos(otra.Handle, IntPtr.Zero, 640, 130, 420, 260, 0x14);
+                Thread.Sleep(150);
+                disposicion.Guardar(reparto, Pantallas.Firma(reales));
+                var primera = disposicion.Candidatas(reparto, Pantallas.Firma(reales), ventana.Handle);
+                var segunda = disposicion.Candidatas(reparto, Pantallas.Firma(reales), otra.Handle);
+                Verificar(primera.Count >= 2, "se encuentran las dos posiciones guardadas de la misma app");
+                Verificar(segunda.Count == primera.Count, "mientras no se toman, las dos ventanas ven las mismas posiciones");
+                Verificar(disposicion.ColocarAlAbrir(ventana.Handle, primera[0], true), "se coloca la primera ventana al abrirse");
+                segunda = disposicion.Candidatas(reparto, Pantallas.Firma(reales), otra.Handle);
+                Verificar(segunda.Count == primera.Count - 1, "la posicion que ya tomo una ventana no se le da a la otra");
+                Verificar(disposicion.ColocarAlAbrir(otra.Handle, segunda[0], true), "la segunda ventana toma la otra posicion");
+                Verificar(disposicion.Candidatas(reparto, Pantallas.Firma(reales), otra.Handle).Count == 1,
+                    "cada ventana sigue viendo la posicion que ya es suya");
+                using (var tercera = new ProcesoVentana("Posicion")) {
+                    Thread.Sleep(200);
+                    Verificar(disposicion.Candidatas(reparto, Pantallas.Firma(reales), tercera.Handle).Count == 0,
+                        "una tercera ventana de la misma app ya no tiene posiciones libres");
+                }
+                File.Delete(reparto);
+            }
         }
         Console.WriteLine("OK window positions");
     }

@@ -41,17 +41,20 @@ Desktop selections survive renaming and reordering of desktops. If you delete al
 
 Rules survive a restart and are reapplied when the matching window appears. Enable startup at sign-in to make this automatic. Window positions and the order of overlapping windows are kept in memory for the current session, one set per group of connected monitors, recognised by model and resolution rather than by where Windows places them.
 
-To keep a layout across restarts, use **Guardar disposición de ventanas** in the tray menu, and **Restaurar disposición guardada** to put the open windows back. It matches each window by program, window class and title, and leaves the ambiguous ones where they are.
+To keep a layout across restarts, use **Guardar disposición de ventanas** in the tray menu, and **Restaurar disposición guardada** to put the open windows back. It matches each window by program, window class and title, and leaves the ambiguous ones where they are. The saved layout also remembers which virtual desktop each window was on.
+
+With **Colocar las ventanas al abrirse donde estaban** on, a window that an app opens again goes back to its saved place and desktop by itself: it runs the same match, and when several saved places fit, it asks once. Pinned windows keep their pinned desktops.
 
 ## Settings
 
-Click **Ajustes…** in the panel or in the tray menu. The first three are on by default (starting with Windows reflects what is set now), and changes apply when you click **Guardar cambios**.
+Click **Ajustes…** in the panel or in the tray menu. The first four are on by default (starting with Windows reflects what is set now), and changes apply when you click **Guardar cambios**.
 
 | Setting | When it is off |
 | --- | --- |
 | **Activar Win + Alt + A** | The shortcut does nothing, including an external mapping to `linde-pin.exe`. You can still pin from the panel. |
 | **Recordar el orden de las ventanas por escritorio** | Linde leaves the front-to-back order to Windows when you switch desktops. |
 | **Recuperar la posición al reconectar pantallas** | Linde does not move windows after a display or unlock event. |
+| **Colocar las ventanas al abrirse donde estaban** | A window opens wherever its app puts it, and only the manual **Restaurar disposición guardada** moves it. |
 | **Recuperar también las ventanas sin anclar** (off by default) | Linde only recovers pinned windows. Turn it on to recover every window, and then use it instead of other layout managers. |
 | **Iniciar Linde al entrar en Windows** | Linde does not start by itself. It is kept in your user's `Run` key (Task Manager > Startup shows it), and the installer's Startup shortcut counts as on. Turning it off removes both. |
 

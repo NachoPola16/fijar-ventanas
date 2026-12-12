@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyProduct("Linde")]
 [assembly: System.Reflection.AssemblyTitle("Linde")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 
 [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IServiceProv { [PreserveSig] int QueryService(ref Guid s, ref Guid r, [MarshalAs(UnmanagedType.Interface)] out object o); }
@@ -97,6 +97,18 @@ class Principal : Form {
     readonly uint msgRespuesta = Nat.RegisterWindowMessage("Linde.Respuesta.v1");
     readonly Nat.WinEventProc eventoMinimizar;
     IntPtr hookMinimizar;
+    // Windows that just appeared, waiting for their title and their final place.
+    sealed class Colocacion {
+        public IntPtr H;
+        public DateTime Cuando;
+        public int Intento;                       // 0 first look, 1 confirmation once the app has finished
+        public Disposicion.Sitio Elegida;
+    }
+    readonly List<Colocacion> cola = new List<Colocacion>();
+    readonly HashSet<string> atendidas = new HashSet<string>();   // placed, asked or left alone this session
+    bool colocando;                                          // a question dialog is open
+    readonly Nat.WinEventProc eventoMostrar;
+    IntPtr hookMostrar;
     readonly DateTime inicio = DateTime.Now;
     int pasadaSiguiente = -1; DateTime eventoEn = DateTime.MinValue; string motivo = "";
     static readonly string LogPath = Rutas.Log;
@@ -117,6 +129,9 @@ class Principal : Form {
         InitCom();
         escritorios = new Escritorios();
         gestor = new GestorReglas(escritorios, ConsultarAnclaje, CambiarAnclaje);
+        disposicion.EscritorioDe = escritorios.De;
+        disposicion.MoverAEscritorio = escritorios.Mover;
+        disposicion.MoverEscritorio = delegate(IntPtr ventana) { return gestor == null || !gestor.Activas.Contains(ventana); };
         ajustes = Ajustes.Cargar(Rutas.Ajustes);
         InicioWindows.Actualizar();
         bandeja = new Bandeja(gestor, escritorios, ajustes, GuardarAjustes);
@@ -128,6 +143,8 @@ class Principal : Form {
         atajoEscritorios = new AtajoEscritorios(InterceptarCambio);
         eventoMinimizar = AlMinimizar;
         hookMinimizar = Nat.SetWinEventHook(0x16, 0x16, IntPtr.Zero, eventoMinimizar, 0, 0, 2);   // EVENT_SYSTEM_MINIMIZESTART
+        eventoMostrar = AlMostrar;
+        hookMostrar = Nat.SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, eventoMostrar, 0, 0, 2);    // EVENT_OBJECT_SHOW
         Log("Arrancado. Monitores: " + Firma() + ". COM " + (pins != null ? "ok" : "NO disponible"));
     }
     void GuardarAjustes(Ajustes nuevos) {
@@ -140,6 +157,7 @@ class Principal : Form {
         ajustes.Atajo = nuevos.Atajo;
         ajustes.Orden = nuevos.Orden;
         ajustes.Monitores = nuevos.Monitores;
+        ajustes.Colocar = nuevos.Colocar;
         ajustes.Todas = nuevos.Todas;
         AplicarAjustes();
     }
@@ -172,6 +190,90 @@ class Principal : Form {
             Log("Se minimiza '" + texto + "' (pantallas apagadas: " + (apagadas ? "si" : "no") +
                 ", recolocando: " + (pasadaSiguiente >= 0 ? "si" : "no") + ", primer plano: " + primerPlano + ")");
         } catch (Exception) { }
+    }
+
+    // A window appeared: it may be an app reopening, and the saved layout says where it was.
+    void AlMostrar(IntPtr hook, uint tipo, IntPtr ventana, int objeto, int hijo, uint hilo, uint momento) {
+        try {
+            if (objeto != 0 || hijo != 0 || ajustes == null || !ajustes.Colocar) return;
+            if (ventana == IntPtr.Zero || ventana == Handle || atendidas.Contains(Clave(ventana))) return;
+            if (cola.Exists(delegate(Colocacion c) { return c.H == ventana; })) return;
+            cola.Add(new Colocacion { H = ventana, Cuando = DateTime.Now.AddMilliseconds(700) });
+        } catch (Exception ex) { Log("Error al anotar una ventana mostrada: " + ex.Message); }
+    }
+
+    void ColocarPendientes() {
+        if (congelado) { cola.Clear(); return; }
+        if (colocando || cola.Count == 0) return;
+        colocando = true;
+        try {
+            var ahora = DateTime.Now;
+            for (int i = 0; i < cola.Count; ) {
+                var c = cola[i];
+                if (c.Cuando > ahora) { i++; continue; }
+                cola.RemoveAt(i);
+                IntentarColocar(c);
+            }
+        } catch (Exception ex) { Log("Error al colocar una ventana al abrirse: " + ex.Message); }
+        finally { colocando = false; }
+    }
+
+    void IntentarColocar(Colocacion c) {
+        IntPtr h = c.H;
+        if (!Nat.IsWindow(h)) return;
+        string atender = Clave(h);
+        if (!Disposicion.Elegible(h)) {
+            // Still being built (no title yet), or hidden by its own app: one more look shortly.
+            if (c.Intento == 0 && !Nat.IsIconic(h)) {
+                cola.Add(new Colocacion { H = h, Cuando = DateTime.Now.AddMilliseconds(2500), Intento = 1 });
+                return;
+            }
+            atendidas.Add(atender);
+            return;
+        }
+        bool anclada = gestor.Activas.Contains(h);
+        if (c.Intento == 1) {
+            // Only insist if the user is not working in that window.
+            if (!PrimerPlano(h) && c.Elegida != null) disposicion.ColocarAlAbrir(h, c.Elegida, !anclada);
+            atendidas.Add(atender);
+            return;
+        }
+        var candidatas = disposicion.Candidatas(Rutas.Disposicion, Firma(), h);
+        if (candidatas.Count == 0) { atendidas.Add(atender); return; }
+        var elegida = candidatas[0];
+        if (candidatas.Count > 1) {
+            int indice = PanelAnclajes.PreguntarSitio(candidatas, NombreEscritorio);
+            if (indice < 0) {
+                atendidas.Add(atender);
+                Log("Ventana ambigua: se deja donde se abrió ('" + elegida.Titulo + "')");
+                return;
+            }
+            elegida = candidatas[indice];
+        }
+        disposicion.ColocarAlAbrir(h, elegida, !anclada);
+        // Apps such as VS Code set their own geometry a moment after showing: check once more when nobody is using it.
+        if (!PrimerPlano(h))
+            cola.Add(new Colocacion { H = h, Cuando = DateTime.Now.AddMilliseconds(2500), Intento = 1, Elegida = elegida });
+        else
+            atendidas.Add(atender);
+    }
+
+    static string Clave(IntPtr h) {
+        uint pid;
+        Nat.GetWindowThreadProcessId(h, out pid);
+        return pid + ":" + h.ToInt64();
+    }
+
+    static bool PrimerPlano(IntPtr h) {
+        IntPtr foco = Nat.GetForegroundWindow();
+        return foco == h || (foco != IntPtr.Zero && Nat.GetAncestor(foco, 2) == h);
+    }
+
+    string NombreEscritorio(Guid id) {
+        try {
+            string nombre;
+            return escritorios.Lista().TryGetValue(id, out nombre) ? nombre : "un escritorio que ya no existe";
+        } catch (Exception) { return "su escritorio"; }
     }
 
     void InitCom() {
@@ -213,6 +315,7 @@ class Principal : Form {
             tick.Dispose();
             vigia.Dispose();
             if (hookMinimizar != IntPtr.Zero) Nat.UnhookWinEvent(hookMinimizar);
+            if (hookMostrar != IntPtr.Zero) Nat.UnhookWinEvent(hookMostrar);
             if (atajoEscritorios != null) atajoEscritorios.Dispose();
             if (gestor != null) gestor.Soltar();
             if (bandeja != null) bandeja.Dispose();
@@ -271,7 +374,9 @@ class Principal : Form {
                 }
                 return;
             }
-            // 2) apuntar posiciones (cada 2 s aprox: este timer va a 0,25 s)
+            // 2) colocar las ventanas que acaban de abrirse, donde la disposicion guardada las recuerda
+            ColocarPendientes();
+            // 3) apuntar posiciones (cada 2 s aprox: este timer va a 0,25 s)
             if (++cuenta % 8 != 0) return;
             if (congelado) return;
             var pantallas = Pantallas.Leer();
@@ -307,6 +412,7 @@ class Principal : Form {
     }
 
     void Evento(string porque, bool encender) {
+        cola.Clear();   // windows shown during a display change are restored by the sequence, not by the saved layout
         if (!encender) { apagadas = true; congelado = true; pasadaSiguiente = -1; Log("Evento: " + porque + " -> se congela el apuntado"); return; }
         // los cambios de monitor con las pantallas apagadas no recolocan nada: se espera al aviso de encendido
         if (apagadas && porque == "cambio de monitores") { congelado = true; return; }

@@ -497,6 +497,58 @@ sealed class PanelAnclajes : VentanaLinde {
         finally { if (nueva) gestor.CerrarSelectorAnclaje(); }
     }
 
+    // A window that matches more than one saved place: which one is it? -1 leaves it where it opened.
+    public static int PreguntarSitio(List<Disposicion.Sitio> sitios, Func<Guid, string> escritorio) {
+        using (var fuente = new Font("Segoe UI", 10))
+        using (var subtitulo = new Font("Segoe UI", 11, FontStyle.Bold))
+        using (var dialogo = new VentanaLinde {
+            Text = "Colocar la ventana", StartPosition = FormStartPosition.CenterScreen,
+            ClientSize = new Size(560, 330), MinimumSize = new Size(420, 250), ShowInTaskbar = true,
+            AutoScaleMode = AutoScaleMode.Dpi, Font = fuente
+        }) {
+            var opciones = new ListaVentanas {
+                Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true,
+                BorderStyle = BorderStyle.None, AccessibleName = "Dónde estaba la ventana"
+            };
+            int ancho = 0;
+            foreach (var s in sitios) {
+                string etiqueta = "'" + s.Titulo + "' — " + s.L + ", " + s.T + "  " + s.W + "×" + s.H +
+                    (s.Maximizada ? " (maximizada)" : "") +
+                    (s.Escritorio == Guid.Empty ? "" : " · " + escritorio(s.Escritorio));
+                opciones.Items.Add(new Opcion<Disposicion.Sitio>(s, etiqueta));
+                ancho = Math.Max(ancho, TextRenderer.MeasureText(etiqueta, fuente).Width);
+            }
+            opciones.HorizontalExtent = ancho + 22;
+            opciones.SelectedIndex = 0;
+            var aceptar = new BotonTema { AutoSize = true, Text = "&Colocar", Padding = new Padding(9, 3, 9, 3), Tag = "primario" };
+            aceptar.DialogResult = DialogResult.OK;
+            var dejar = new BotonTema { AutoSize = true, Text = "&Dejar donde está", Padding = new Padding(9, 3, 9, 3) };
+            dejar.DialogResult = DialogResult.Cancel;
+            dialogo.AcceptButton = aceptar;
+            dialogo.CancelButton = dejar;
+            var acciones = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft, Margin = new Padding(0, 10, 0, 0) };
+            acciones.Controls.Add(dejar);
+            acciones.Controls.Add(aceptar);
+            var contenido = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(16) };
+            contenido.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            contenido.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            contenido.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            contenido.Controls.Add(new Label {
+                Text = "Esta ventana encaja con varias posiciones guardadas. ¿Dónde estaba?", AutoSize = true,
+                Font = subtitulo, Margin = new Padding(3, 2, 3, 9)
+            }, 0, 0);
+            contenido.Controls.Add(opciones, 0, 1);
+            contenido.Controls.Add(acciones, 0, 2);
+            dialogo.Controls.Add(contenido);
+            TemaLinde.Pintar(dialogo);
+            dialogo.ActiveControl = opciones;
+            opciones.DoubleClick += delegate { if (opciones.SelectedIndex >= 0) dialogo.DialogResult = DialogResult.OK; };
+            if (dialogo.ShowDialog() != DialogResult.OK) return -1;
+            return opciones.SelectedIndex;
+        }
+    }
+
     void Renombrar() {
         var regla = seleccion;
         if (regla == null) return;

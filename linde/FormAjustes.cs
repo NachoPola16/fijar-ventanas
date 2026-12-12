@@ -7,6 +7,7 @@ sealed class FormAjustes : VentanaLinde {
     readonly CheckBox atajo = new CasillaLinde { Text = "Activar &Win + Alt + A", AutoSize = true };
     readonly CheckBox orden = new CasillaLinde { Text = "Recordar el &orden de las ventanas por escritorio", AutoSize = true };
     readonly CheckBox monitores = new CasillaLinde { Text = "Recuperar la &posición al reconectar pantallas", AutoSize = true };
+    readonly CheckBox colocar = new CasillaLinde { Text = "Colocar las ventanas al &abrirse donde estaban", AutoSize = true };
     readonly CheckBox todas = new CasillaLinde { Text = "Recuperar también las ventanas &sin anclar", AutoSize = true };
     readonly CheckBox inicio = new CasillaLinde { Text = "Iniciar Linde al &entrar en Windows", AutoSize = true };
     readonly Button aplicar = Boton("&Guardar cambios", true);
@@ -21,8 +22,8 @@ sealed class FormAjustes : VentanaLinde {
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
-        ClientSize = new Size(600, 590);
-        MinimumSize = new Size(560, 625);
+        ClientSize = new Size(600, 645);
+        MinimumSize = new Size(560, 680);
         MaximizeBox = false;
         MinimizeBox = false;
 
@@ -55,12 +56,14 @@ sealed class FormAjustes : VentanaLinde {
         EventHandler cambio = delegate {
             aviso.Visible = false;
             aplicar.Enabled = atajo.Checked != ajustes.Atajo || orden.Checked != ajustes.Orden ||
-                monitores.Checked != ajustes.Monitores || todas.Checked != ajustes.Todas || inicio.Checked != ajustes.Inicio;
+                monitores.Checked != ajustes.Monitores || colocar.Checked != ajustes.Colocar ||
+                todas.Checked != ajustes.Todas || inicio.Checked != ajustes.Inicio;
             todas.Enabled = monitores.Checked;
         };
         atajo.CheckedChanged += cambio;
         orden.CheckedChanged += cambio;
         monitores.CheckedChanged += cambio;
+        colocar.CheckedChanged += cambio;
         todas.CheckedChanged += cambio;
         inicio.CheckedChanged += cambio;
         cambio(this, EventArgs.Empty);
@@ -70,13 +73,14 @@ sealed class FormAjustes : VentanaLinde {
     }
 
     TableLayoutPanel Opciones() {
-        var opciones = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10 };
+        var opciones = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 12 };
         opciones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         AgregarOpcion(opciones, atajo, "Ancla o suelta la ventana activa con el atajo de Linde.", 0);
         AgregarOpcion(opciones, orden, "Recupera qué ventana quedaba delante al volver a un escritorio.", 2);
         AgregarOpcion(opciones, monitores, "Recoloca las ventanas ancladas cuando vuelven sus pantallas.", 4);
-        AgregarOpcion(opciones, todas, "Incluye el resto de ventanas. Cierra antes PersistentWindows para que no actúen los dos.", 6);
-        AgregarOpcion(opciones, inicio, "Abre Linde en segundo plano cada vez que inicias sesión.", 8);
+        AgregarOpcion(opciones, colocar, "Al reabrir un programa, devuelve sus ventanas a su sitio y a su escritorio virtual.", 6);
+        AgregarOpcion(opciones, todas, "Incluye el resto de ventanas. Cierra antes PersistentWindows para que no actúen los dos.", 8);
+        AgregarOpcion(opciones, inicio, "Abre Linde en segundo plano cada vez que inicias sesión.", 10);
         return opciones;
     }
 
@@ -118,13 +122,15 @@ sealed class FormAjustes : VentanaLinde {
         atajo.Checked = ajustes.Atajo;
         orden.Checked = ajustes.Orden;
         monitores.Checked = ajustes.Monitores;
+        colocar.Checked = ajustes.Colocar;
         todas.Checked = ajustes.Todas;
         inicio.Checked = ajustes.Inicio;
     }
 
     void Guardar() {
         try {
-            guardar(new Ajustes { Atajo = atajo.Checked, Orden = orden.Checked, Monitores = monitores.Checked, Todas = todas.Checked, Inicio = inicio.Checked });
+            guardar(new Ajustes { Atajo = atajo.Checked, Orden = orden.Checked, Monitores = monitores.Checked,
+                Colocar = colocar.Checked, Todas = todas.Checked, Inicio = inicio.Checked });
             DialogResult = DialogResult.OK;
             Close();
         } catch (Exception ex) {
