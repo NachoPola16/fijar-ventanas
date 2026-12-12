@@ -1,4 +1,6 @@
 ﻿# Compile the production rule manager and exercise it with disposable windows and settings.
+# Stop other layout managers (PersistentWindows, FancyZones, DisplayFusion) first: they move the
+# test windows back to their own remembered places and the position checks fail at random.
 param([switch]$Escritorios)
 $ErrorActionPreference = 'Stop'
 $pruebasDir = Join-Path ([IO.Path]::GetTempPath()) ('linde-pruebas-' + [Guid]::NewGuid().ToString('N'))
@@ -7,7 +9,7 @@ try {
     $codigo = Join-Path $pruebasDir 'Pruebas.cs'
     $exe = Join-Path $pruebasDir 'Pruebas.exe'
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $fuentes = 'Linde.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Disposicion.cs','AtajoEscritorios.cs','VentanaLinde.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $fuentes = 'Linde.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Disposicion.cs','AtajoEscritorios.cs','VentanaLinde.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs','Actualizaciones.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $fuentes += $codigo
     $fuentePruebas = @"
 using System;
@@ -15,6 +17,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -542,6 +545,105 @@ static class Pruebas {
         Console.WriteLine("OK window positions");
     }
 
+    static void Rechaza(Action accion, string detalle) {
+        try { accion(); }
+        catch (Exception) { return; }
+        throw new Exception("Se aceptó lo que debía rechazarse: " + detalle);
+    }
+
+    // Versions in order, manifest checks, download and install with an in-memory answer,
+    // and the uninstall key that tells an installed copy from a portable folder.
+    static void ComprobarActualizaciones() {
+        Verificar(Actualizaciones.MasNueva("1.4.0", "1.3.0"), "una versión mayor es más nueva");
+        Verificar(Actualizaciones.MasNueva("v1.4.0", "1.3.9"), "la etiqueta con v se compara igual");
+        Verificar(Actualizaciones.MasNueva("1.10.0", "1.9.9"), "las partes se comparan como números, no como texto");
+        Verificar(!Actualizaciones.MasNueva("1.3.0", "1.3.0"), "la misma versión no es más nueva");
+        Verificar(!Actualizaciones.MasNueva("1.2.9", "1.3.0"), "una versión menor no es más nueva");
+        Verificar(!Actualizaciones.MasNueva("1.4", "1.4.0"), "1.4 no es más nueva que 1.4.0");
+        Verificar(!Actualizaciones.MasNueva("next", "1.4.0"), "una etiqueta que no es un número no es una versión");
+
+        var contenido = new byte[(1 << 20) + 7];   // above the smallest size a real setup can have
+        for (int i = 0; i < contenido.Length; i++) contenido[i] = (byte)(i * 7);
+        string referencia = Path.Combine(Path.GetTempPath(), "linde-prueba-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllBytes(referencia, contenido);
+        string huella = Actualizaciones.Huella(referencia);
+        File.Delete(referencia);
+
+        string bueno = "{\"version\":\"1.4.0\",\"tag\":\"v1.4.0\",\"file\":\"Linde-Setup-x64.exe\",\"sha256\":\"" +
+            huella + "\",\"size\":" + contenido.Length + "}";
+        var manifiesto = Actualizaciones.Validar(bueno, "v1.4.0", "1.3.0");
+        Verificar(manifiesto.Version == "1.4.0" && manifiesto.Tamano == contenido.Length &&
+            manifiesto.Archivo == Actualizaciones.Instalador, "un manifiesto correcto se acepta");
+        Rechaza(delegate { Actualizaciones.Validar(bueno, "v1.5.0", "1.3.0"); }, "un manifiesto de otra versión que la publicada");
+        Rechaza(delegate { Actualizaciones.Validar(bueno, "v1.4.0", "1.4.0"); }, "una actualización que no es más nueva");
+        Rechaza(delegate { Actualizaciones.Validar(bueno, "v1.4.0", "2.0.0"); }, "una actualización más vieja que la instalada");
+        Rechaza(delegate { Actualizaciones.Validar(bueno.Replace("\"Linde-Setup-x64.exe\"", "\"Otra.exe\""), "v1.4.0", "1.3.0"); },
+            "un archivo que no es el instalador");
+        Rechaza(delegate { Actualizaciones.Validar(bueno.Replace(huella, huella.Substring(1)), "v1.4.0", "1.3.0"); },
+            "una huella demasiado corta");
+        Rechaza(delegate { Actualizaciones.Validar(bueno.Replace(huella, new string('z', 64)), "v1.4.0", "1.3.0"); },
+            "una huella que no es hexadecimal");
+        Rechaza(delegate { Actualizaciones.Validar(bueno.Replace("\"size\":" + contenido.Length, "\"size\":512"), "v1.4.0", "1.3.0"); },
+            "un tamaño que no puede ser el instalador");
+        Rechaza(delegate { Actualizaciones.Validar(null, "v1.4.0", "1.3.0"); }, "un manifiesto que no existe");
+
+        var lista = new Actualizaciones.Manifiesto {
+            Etiqueta = "v1.4.0", Version = "1.4.0", Archivo = Actualizaciones.Instalador,
+            Tamano = contenido.Length, Sha256 = huella
+        };
+        int antes = Directory.GetFiles(Path.GetTempPath(), "linde-*.exe").Length;
+        Actualizaciones.Abrir = delegate(string url) { return new MemoryStream(contenido, false); };
+        string descargado = Actualizaciones.Descargar(lista);
+        Verificar(File.Exists(descargado) && new FileInfo(descargado).Length == contenido.Length,
+            "la descarga verificada se guarda entera");
+        Verificar(Actualizaciones.Huella(descargado) == huella, "el archivo descargado conserva su contenido");
+        File.Delete(descargado);
+
+        lista.Sha256 = new string('b', 64);
+        Rechaza(delegate { Actualizaciones.Descargar(lista); }, "una descarga que no coincide con su huella");
+        lista.Sha256 = huella;
+        lista.Tamano = contenido.Length + 1;
+        Rechaza(delegate { Actualizaciones.Descargar(lista); }, "una descarga con otro tamaño que el anunciado");
+        lista.Tamano = contenido.Length;
+        Verificar(Directory.GetFiles(Path.GetTempPath(), "linde-*.exe").Length == antes,
+            "una descarga rechazada no se queda en la carpeta temporal");
+
+        string lanzado = null;
+        Actualizaciones.Lanzar = delegate(string ruta) { lanzado = ruta; };
+        string instalador = Path.Combine(Path.GetTempPath(), "linde-prueba-" + Guid.NewGuid().ToString("N") + ".exe");
+        File.WriteAllBytes(instalador, contenido);
+        Actualizaciones.Instalar(lista, instalador);
+        Verificar(lanzado == instalador, "el instalador verificado es el que se ejecuta");
+        lanzado = null;
+        File.WriteAllBytes(instalador, new byte[contenido.Length]);   // same size, other content
+        Rechaza(delegate { Actualizaciones.Instalar(lista, instalador); }, "un instalador cambiado después de la descarga");
+        Verificar(lanzado == null, "un instalador cambiado no se ejecuta");
+        File.Delete(instalador);
+
+        Actualizaciones.LeerRegistro = delegate(string clave) { return @"C:\Users\nacho\AppData\Local\Programs\Linde\"; };
+        Verificar(Actualizaciones.Instalada(@"C:\Users\nacho\AppData\Local\Programs\Linde\linde"), "una copia instalada se reconoce por la carpeta de su ejecutable");
+        Verificar(Actualizaciones.Instalada(@"C:\Users\nacho\AppData\Local\Programs\Linde"), "la carpeta de instalación también cuenta");
+        Verificar(!Actualizaciones.Instalada(@"C:\Users\nacho\AppData\Local\Programs\Linde2"), "otra carpeta no se confunde con la instalada");
+        Verificar(!Actualizaciones.Instalada(@"C:\otros\Linde"), "una carpeta suelta no es la copia instalada");
+        Actualizaciones.LeerRegistro = delegate(string clave) { return null; };
+        Verificar(!Actualizaciones.Instalada(@"C:\Users\nacho\AppData\Local\Programs\Linde"), "sin clave de desinstalación no hay copia instalada");
+
+        Actualizaciones.Abrir = delegate(string url) {
+            if (url == Actualizaciones.UrlApi())
+                return new MemoryStream(Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.4.0\",\"name\":\"Linde 1.4.0\"}"));
+            if (url == Actualizaciones.UrlManifiesto("v1.4.0")) return new MemoryStream(Encoding.UTF8.GetBytes(bueno));
+            throw new InvalidOperationException("URL inesperada: " + url);
+        };
+        var encontrada = Actualizaciones.Comprobar("1.3.0");
+        Verificar(encontrada.Fallo == null && encontrada.Nueva != null && encontrada.Nueva.Version == "1.4.0",
+            "la comprobación encuentra la versión publicada");
+        Verificar(Actualizaciones.Comprobar("1.4.0").Nueva == null, "con la última versión no se ofrece nada");
+        Actualizaciones.Abrir = delegate(string url) { throw new InvalidOperationException("sin red en las pruebas"); };
+        var sinRed = Actualizaciones.Comprobar("1.3.0");
+        Verificar(sinRed.Nueva == null && sinRed.Fallo != null, "sin conexión la comprobación solo deja el motivo");
+        Console.WriteLine("OK updates");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length != 0 && args[0] == "--ventana") {
@@ -563,6 +665,7 @@ static class Pruebas {
                 AjustesPersistentes(Path.Combine(args[0], "ajustes.xml"));
                 InicioConWindows(args[0]);
                 PosicionesDeVentanas(Path.Combine(args[0], "disposicion.xml"));
+                ComprobarActualizaciones();
                 var gestor = new GestorReglas(escritorios, h => false, (h, valor) => true, Path.Combine(args[0], "panel.xml"));
                 using (var bandeja = new Bandeja(gestor, escritorios)) {
                     bandeja.Abrir();

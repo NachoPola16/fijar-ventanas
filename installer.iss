@@ -5,7 +5,7 @@
 [Setup]
 AppId={{AA6623C3-22F9-4AB8-A57E-60835F1F7DCE}
 AppName=Linde
-AppVersion=1.3.0
+AppVersion=1.4.0
 AppPublisher=NachoPola16
 DefaultDirName={localappdata}\Programs\Linde
 ; The first releases installed into a folder with the previous name.
@@ -60,12 +60,23 @@ Name: "{userprograms}\Linde"; Filename: "{app}\linde\linde.exe"; WorkingDir: "{a
 Name: "{userstartup}\Linde"; Filename: "{app}\linde\linde.exe"; Parameters: "--bandeja"; WorkingDir: "{app}"; Tasks: startup
 
 [Code]
+var
+  // Remembered before the resident is closed below, so an in-app (silent) update can start it again.
+  WasRunningAntes: Boolean;
+
+// Check: must name a function, the remembered flag lives in WasRunningAntes.
+function WasRunning: Boolean;
+begin
+  Result := WasRunningAntes;
+end;
+
 // Close any running resident, under either name, before replacing the files.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Rutas: array[0..2] of String;
   I, Codigo: Integer;
 begin
+  WasRunningAntes := FindWindowByWindowName('LindeOculta') <> 0;
   Rutas[0] := ExpandConstant('{localappdata}\Programs\Fijar Ventanas\fijar-ventanas\fijar-ventanas.exe');
   Rutas[1] := ExpandConstant('{app}\linde\linde.exe');
   Rutas[2] := ExpandConstant('{app}\fijar-ventanas\fijar-ventanas.exe');
@@ -80,3 +91,5 @@ end;
 
 [Run]
 Filename: "{app}\linde\linde.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
+; An in-app update runs this installer silently: bring back the resident that was running before.
+Filename: "{app}\linde\linde.exe"; Parameters: "--bandeja"; Flags: nowait skipifnotsilent; Check: WasRunning

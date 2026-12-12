@@ -103,6 +103,12 @@ sealed class Bandeja : IDisposable {
         menu.Items.Insert(sitio + 1, new ToolStripMenuItem("Restaurar disposición guardada", null, delegate { Avisar(restaurar); }));
     }
 
+    public void Actualizaciones(Action buscar) {
+        menu.Items.Insert(menu.Items.Count - 1, new ToolStripMenuItem("Buscar actualizaciones…", null, delegate { buscar(); }));
+    }
+
+    public void Aviso(string mensaje) { icono.ShowBalloonTip(3000, "Linde", mensaje, ToolTipIcon.None); }
+
     void Avisar(Func<string> accion) {
         string mensaje;
         try { mensaje = accion(); }
@@ -546,6 +552,46 @@ sealed class PanelAnclajes : VentanaLinde {
             opciones.DoubleClick += delegate { if (opciones.SelectedIndex >= 0) dialogo.DialogResult = DialogResult.OK; };
             if (dialogo.ShowDialog() != DialogResult.OK) return -1;
             return opciones.SelectedIndex;
+        }
+    }
+
+    // A newer version was published: one question, and the update runs on its own.
+    public static bool PreguntarActualizacion(string version, string actual) {
+        using (var fuente = new Font("Segoe UI", 10))
+        using (var subtitulo = new Font("Segoe UI", 11, FontStyle.Bold))
+        using (var dialogo = new VentanaLinde {
+            Text = "Actualizar Linde", StartPosition = FormStartPosition.CenterScreen,
+            ClientSize = new Size(520, 240), MinimumSize = new Size(420, 210), ShowInTaskbar = true,
+            AutoScaleMode = AutoScaleMode.Dpi, Font = fuente
+        }) {
+            var aceptar = new BotonTema { AutoSize = true, Text = "&Actualizar", Padding = new Padding(9, 3, 9, 3), Tag = "primario" };
+            aceptar.DialogResult = DialogResult.OK;
+            var luego = new BotonTema { AutoSize = true, Text = "Más &tarde", Padding = new Padding(9, 3, 9, 3) };
+            luego.DialogResult = DialogResult.Cancel;
+            dialogo.AcceptButton = aceptar;
+            dialogo.CancelButton = luego;
+            var acciones = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft, Margin = new Padding(0, 10, 0, 0) };
+            acciones.Controls.Add(luego);
+            acciones.Controls.Add(aceptar);
+            var contenido = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(16) };
+            contenido.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            contenido.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            contenido.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            contenido.Controls.Add(new Label {
+                Text = "Hay una versión nueva de Linde: la " + version + ".", AutoSize = true,
+                Font = subtitulo, Margin = new Padding(3, 2, 3, 9)
+            }, 0, 0);
+            contenido.Controls.Add(new Label {
+                Text = "Tienes la " + actual + ". Se descargará el instalador, se comprobará antes de ejecutarlo y se " +
+                    "instalará. Linde se cerrará y volverá a abrirse al terminar.",
+                AutoSize = true, Dock = DockStyle.Top, Tag = "secundario", Margin = new Padding(3, 0, 3, 3)
+            }, 0, 1);
+            contenido.Controls.Add(acciones, 0, 2);
+            dialogo.Controls.Add(contenido);
+            TemaLinde.Pintar(dialogo);
+            dialogo.ActiveControl = aceptar;
+            return dialogo.ShowDialog() == DialogResult.OK;
         }
     }
 

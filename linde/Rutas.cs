@@ -11,6 +11,7 @@ static class Rutas {
     public static string Ajustes { get { return Path.Combine(datos, "ajustes.xml"); } }
     public static string Disposicion { get { return Path.Combine(datos, "disposicion.xml"); } }
     public static string Log { get { return Path.Combine(portable ? datos : Path.GetTempPath(), "linde.log"); } }
+    public static string Comprobacion { get { return Path.Combine(datos, "actualizaciones.txt"); } }   // last day the releases were checked
 
     // Copies the rules and settings kept under the previous name; the old folder stays untouched.
     static void Migrar() {

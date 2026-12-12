@@ -11,7 +11,7 @@ if ($Destino) {
     New-Item -ItemType Directory -Force $salidaResidente,$salidaCliente | Out-Null
 }
 $exe = Join-Path $salidaResidente 'linde.exe'
-$fuentes = 'Linde.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Disposicion.cs','AtajoEscritorios.cs','VentanaLinde.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$fuentes = 'Linde.cs','Escritorios.cs','Reglas.cs','Rutas.cs','Disposicion.cs','AtajoEscritorios.cs','VentanaLinde.cs','Ajustes.cs','ControlesLinde.cs','FormAjustes.cs','PanelAnclajes.cs','Actualizaciones.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & $csc /nologo /target:winexe /platform:x64 "/win32icon:$PSScriptRoot\linde.ico" "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll $fuentes
 if ($LASTEXITCODE -ne 0) { throw "Error al compilar el residente ($LASTEXITCODE)" }
 $atajo = Join-Path $salidaCliente 'linde-pin.exe'

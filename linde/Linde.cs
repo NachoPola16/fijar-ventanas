@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyProduct("Linde")]
 [assembly: System.Reflection.AssemblyTitle("Linde")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
 
 [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IServiceProv { [PreserveSig] int QueryService(ref Guid s, ref Guid r, [MarshalAs(UnmanagedType.Interface)] out object o); }
@@ -107,6 +107,7 @@ class Principal : Form {
     readonly List<Colocacion> cola = new List<Colocacion>();
     readonly HashSet<string> atendidas = new HashSet<string>();   // placed, asked or left alone this session
     bool colocando;                                          // a question dialog is open
+    bool comprobando;                                        // a release check or download is running
     readonly Nat.WinEventProc eventoMostrar;
     IntPtr hookMostrar;
     readonly DateTime inicio = DateTime.Now;
@@ -136,6 +137,7 @@ class Principal : Form {
         InicioWindows.Actualizar();
         bandeja = new Bandeja(gestor, escritorios, ajustes, GuardarAjustes);
         bandeja.Disposicion(GuardarDisposicion, RestaurarDisposicion);
+        bandeja.Actualizaciones(BuscarActualizaciones);
         AplicarAjustes();
         tick.Interval = 250; tick.Tick += delegate { Ciclo(); }; tick.Start();
         // Reacts to a desktop change made with the mouse, Task View or a gesture without waiting for the next pass.
@@ -146,6 +148,7 @@ class Principal : Form {
         eventoMostrar = AlMostrar;
         hookMostrar = Nat.SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, eventoMostrar, 0, 0, 2);    // EVENT_OBJECT_SHOW
         Log("Arrancado. Monitores: " + Firma() + ". COM " + (pins != null ? "ok" : "NO disponible"));
+        ComprobarActualizacionesAlArrancar();
     }
     void GuardarAjustes(Ajustes nuevos) {
         bool inicioAnterior = ajustes.Inicio;
@@ -409,6 +412,93 @@ class Principal : Form {
         int movidas = disposicion.RestaurarGuardada(Rutas.Disposicion, Firma());
         Log("Disposicion restaurada: " + movidas + " ventanas movidas.");
         return movidas < 0 ? "No hay una disposición guardada para estos monitores." : "Ventanas recolocadas: " + movidas + ".";
+    }
+
+    // One check a day, off the UI thread and after the start has settled.
+    void ComprobarActualizacionesAlArrancar() {
+        try {
+            string hoy = DateTime.Now.ToString("yyyy-MM-dd");
+            if (File.Exists(Rutas.Comprobacion) && File.ReadAllText(Rutas.Comprobacion).Trim() == hoy) return;
+            File.WriteAllText(Rutas.Comprobacion, hoy);
+        } catch (Exception) { }
+        var espera = new Thread(delegate() {
+            Thread.Sleep(5000);   // the saved layout and the anchored windows come first
+            try { BeginInvoke(new Action(delegate { BuscarActualizaciones(false); })); } catch (Exception) { }
+        });
+        espera.IsBackground = true;
+        espera.Start();
+    }
+
+    public void BuscarActualizaciones() { BuscarActualizaciones(true); }
+
+    // manual: the person asked from the tray, so an answer is due even when there is nothing to say.
+    void BuscarActualizaciones(bool manual) {
+        if (comprobando) return;
+        comprobando = true;
+        var hilo = new Thread(delegate() {
+            var resultado = Actualizaciones.Comprobar(Actualizaciones.VersionActual());
+            try { BeginInvoke(new Action(delegate { TerminadaLaBusqueda(resultado, manual); })); } catch (Exception) { }
+        });
+        hilo.IsBackground = true;
+        hilo.Start();
+    }
+
+    void TerminadaLaBusqueda(Actualizaciones.Resultado resultado, bool manual) {
+        comprobando = false;
+        if (resultado.Fallo != null) {
+            Log("Actualizaciones: " + resultado.Fallo);
+            if (manual) bandeja.Aviso("No se pudo comprobar: " + resultado.Fallo);
+            return;
+        }
+        if (resultado.Nueva == null) {
+            Log("Actualizaciones: ya está la última versión (" + resultado.VersionActual + ").");
+            if (manual) bandeja.Aviso("Ya tienes la última versión (" + resultado.VersionActual + ").");
+            return;
+        }
+        Log("Actualizaciones: se ofrece la " + resultado.Nueva.Version + " (instalada " + resultado.VersionActual + ").");
+        if (!PanelAnclajes.PreguntarActualizacion(resultado.Nueva.Version, resultado.VersionActual)) {
+            Log("Actualizaciones: se pospone la " + resultado.Nueva.Version + ".");
+            return;
+        }
+        DescargarActualizacion(resultado.Nueva);
+    }
+
+    void DescargarActualizacion(Actualizaciones.Manifiesto manifiesto) {
+        if (!Actualizaciones.Instalada(Path.GetDirectoryName(Application.ExecutablePath))) {
+            // A portable folder has nothing to update in place: the release page explains it.
+            bandeja.Aviso("Esta copia de Linde no se instaló con el programa de instalación. Abriendo la página de la versión " + manifiesto.Version + "…");
+            try { Actualizaciones.Navegador("https://github.com/" + Actualizaciones.Repo + "/releases/tag/" + Uri.EscapeDataString(manifiesto.Etiqueta)); }
+            catch (Exception ex) { Log("Actualizaciones: no se pudo abrir la página: " + ex.Message); }
+            return;
+        }
+        bandeja.Aviso("Descargando Linde " + manifiesto.Version + "…");
+        comprobando = true;
+        var hilo = new Thread(delegate() {
+            string ruta = null, fallo = null;
+            try { ruta = Actualizaciones.Descargar(manifiesto); }
+            catch (Exception ex) { fallo = ex.Message; }
+            string descargado = ruta;
+            try { BeginInvoke(new Action(delegate { InstalarDescargada(manifiesto, descargado, fallo); })); } catch (Exception) { }
+        });
+        hilo.IsBackground = true;
+        hilo.Start();
+    }
+
+    void InstalarDescargada(Actualizaciones.Manifiesto manifiesto, string ruta, string fallo) {
+        comprobando = false;
+        if (fallo != null) {
+            Log("Actualizaciones: " + fallo);
+            bandeja.Aviso("No se pudo descargar: " + fallo);
+            return;
+        }
+        try {
+            Actualizaciones.Instalar(manifiesto, ruta);
+            Log("Actualizaciones: se lanza el instalador de la " + manifiesto.Version + " y se cierra Linde.");
+            Application.Exit();
+        } catch (Exception ex) {
+            Log("Actualizaciones: " + ex.Message);
+            bandeja.Aviso("No se pudo instalar: " + ex.Message);
+        }
     }
 
     void Evento(string porque, bool encender) {

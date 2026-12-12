@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build installer and portable ZIP
+        shell: powershell
+        run: .\package.ps1
+
+      - name: Build update.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # Compile the app once into a scratch folder so the version can be read from the
+          # same binary sources that package.ps1 embedded in the installer.
+          $scratch = Join-Path $env:RUNNER_TEMP 'linde-version'
+          ./linde/build.ps1 -Destino $scratch | Out-Null
+          $exe = Join-Path $scratch 'linde/linde.exe'
+
+          $version = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+          $version = $version -replace '\.0$', ''
+
+          $tag = $env:GITHUB_REF_NAME
+          $expected = $tag.Substring(1)
+          if ($version -ne $expected) {
+            throw "linde.exe reports version '$version' but tag '$tag' expects '$expected'."
+          }
+
+          $setup = Join-Path 'dist' 'Linde-Setup-x64.exe'
+          $sha = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $setup).Length
+
+          $json = '{"version":"' + $version + '","tag":"' + $tag + '","file":"Linde-Setup-x64.exe","sha256":"' + $sha + '","size":' + $size + '}'
+          $null = $json | ConvertFrom-Json
+
+          # PowerShell 5.1 has no utf8NoBOM, write the file explicitly without a BOM.
+          $path = Join-Path 'dist' 'update.json'
+          [IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+
+          Get-Content -LiteralPath $path -Raw
+
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          gh release create $tag `
+            'dist/Linde-Setup-x64.exe' `
+            'dist/Linde-Portable-x64.zip' `
+            'dist/update.json' `
+            --title "Linde $version" `
+            --generate-notes `
+            --verify-tag

@@ -9,13 +9,13 @@ Previously called Fijar Ventanas. Installing 1.2.0 or later over it keeps your p
   <img alt="Platform: Windows 11 x64" src="https://img.shields.io/badge/platform-Windows%2011%20x64-5a6b7a">
 </p>
 
-[Install](#install) · [Choose desktops](#choose-desktops) · [Settings](#settings) · [Use with PersistentWindows](#use-with-persistentwindows) · [Troubleshooting](#troubleshooting)
+[Install](#install) · [Choose desktops](#choose-desktops) · [Settings](#settings) · [Updates](#updates) · [Use with PersistentWindows](#use-with-persistentwindows) · [Troubleshooting](#troubleshooting)
 
 ![A sample music player assigned to Work and Reading and excluded from Games](docs/images/panel.png)
 
 ## Install
 
-Open the latest successful [Windows packages build](https://github.com/NachoPola16/linde/actions/workflows/windows.yml) on main. Sign in to GitHub to download the **Linde-Windows-x64** artifact, then unzip it. Both packages run the same app.
+Open the [latest release](https://github.com/NachoPola16/linde/releases/latest) and download **Linde-Setup-x64.exe** or **Linde-Portable-x64.zip**. Both packages run the same app. Builds that have not been released yet are on the [Windows packages build](https://github.com/NachoPola16/linde/actions/workflows/windows.yml) of main: sign in to GitHub to download the **Linde-Windows-x64** artifact, then unzip it.
 
 | Package | Choose it when | How to start |
 | --- | --- | --- |
@@ -58,6 +58,14 @@ Click **Ajustes…** in the panel or in the tray menu. The first four are on by 
 | **Recuperar también las ventanas sin anclar** (off by default) | Linde only recovers pinned windows. Turn it on to recover every window, and then use it instead of other layout managers. |
 | **Iniciar Linde al entrar en Windows** | Linde does not start by itself. It is kept in your user's `Run` key (Task Manager > Startup shows it), and the installer's Startup shortcut counts as on. Turning it off removes both. |
 
+## Updates
+
+Linde checks GitHub once a day, a few seconds after it starts, and now and then when you choose **Buscar actualizaciones…** in the tray menu. When a newer version is published it asks first; **Actualizar** downloads the installer, checks it against the SHA-256 and size that the release announces, runs it silently and starts Linde again. If you choose **Más tarde**, nothing else happens until the next check.
+
+The check is silent when there is nothing new or when it cannot reach GitHub, and the app keeps working offline as usual. A copy installed with the setup updates itself; a portable folder has nothing to install over, so it opens the release page instead, and you replace the folder by hand.
+
+The downloads come only from `github.com/NachoPola16/linde/releases`, over HTTPS. The packages and the update manifest are unsigned: the hash proves the file arrived complete and is the one that release published, and the trust rests on the GitHub account. Read the changes of each version on the release page before updating if you prefer.
+
 ## Use with PersistentWindows
 
 Linde can run on its own. If you already rely on PersistentWindows to recover your general layout after docking, sleep or a monitor disconnect, **keep both running**. Linde manages desktop membership and ordering for pinned windows. PersistentWindows also covers your other windows. Leave **Recuperar también las ventanas sin anclar** off while both run, so that only one of them moves each ordinary window.
@@ -80,11 +88,11 @@ Start with the defaults. Try a display sleep/wake cycle with one pinned window a
 | Installed | `%LOCALAPPDATA%\linde\anclajes.xml` | `%TEMP%\linde.log` |
 | Portable | `data\anclajes.xml` beside the resident executable | `data\linde.log` beside the resident executable |
 
-Settings are saved as `ajustes.xml` and the saved layout as `disposicion.xml`, next to the rules. The app works locally. Rules contain window titles, executable paths or app identifiers, and desktop identifiers. The diagnostic log can contain window titles and monitor coordinates. Review excerpts before sharing them. After using the portable edition, its data folder travels with your copy. To transfer your rules between editions, exit the resident, back up the destination file, then copy `anclajes.xml` to the destination rules folder.
+Settings are saved as `ajustes.xml` and the saved layout as `disposicion.xml`, next to the rules. The date of the last update check is kept in `actualizaciones.txt` and a downloaded installer lives in the system temporary folder until it runs. The app works locally. Rules contain window titles, executable paths or app identifiers, and desktop identifiers. The diagnostic log can contain window titles and monitor coordinates. Review excerpts before sharing them. After using the portable edition, its data folder travels with your copy. To transfer your rules between editions, exit the resident, back up the destination file, then copy `anclajes.xml` to the destination rules folder.
 
 ## Build and test
 
-On 64-bit Windows, run these commands from the repository root in PowerShell. Use an interactive Windows 11 session for the window tests.
+On 64-bit Windows, run these commands from the repository root in PowerShell. Use an interactive Windows 11 session for the window tests, and stop other layout managers (PersistentWindows, FancyZones) meanwhile: they move the test windows and the position checks fail at random.
 
 ```powershell
 .\linde\build.ps1
@@ -97,5 +105,7 @@ On 64-bit Windows, run these commands from the repository root in PowerShell. Us
 In a disposable interactive session, run `.\linde\pruebas.ps1 -Escritorios` to test desktop switching and window order. This option creates temporary desktops and switches between them. The default tests leave the active desktop in place.
 
 The build script uses the .NET Framework C# compiler included with Windows. Packaging also requires Inno Setup with x64 OS architecture support. Use `-InnoSetupCompiler` to pass the path to `ISCC.exe` if it is outside the standard locations. Both distributables are written to `dist\`.
+
+To publish a version, push a tag such as `v1.4.0`. The release workflow runs `package.ps1`, refuses the tag if it does not match the version compiled into the resident, writes `dist\update.json` (version, file, SHA-256 and size) and creates the GitHub release with the setup, the portable ZIP and that manifest. In-app updates read exactly those files.
 
 For scripting, `linde.exe --panel` opens the panel, `--bandeja` starts the resident quietly, and `--salir` closes the resident. Run `linde-pin.exe --estado "window title"` to query a window by title. Exit code 10 means pinned and 11 means unpinned.

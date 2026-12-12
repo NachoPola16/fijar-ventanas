@@ -1,6 +1,6 @@
 # Restoring a whole desktop layout
 
-Version 1.2.0 recovers window positions when the same monitors return, for pinned windows or (opt-in) for every window, and can save a layout from the tray menu and restore it after a restart. Version 1.3.0 puts a window back where it was, and on the desktop it was on, when its app opens it again.
+Version 1.2.0 recovers window positions when the same monitors return, for pinned windows or (opt-in) for every window, and can save a layout from the tray menu and restore it after a restart. Version 1.3.0 puts a window back where it was, and on the desktop it was on, when its app opens it again. Version 1.4.0 adds releases on tags and updates from inside the app.
 
 | Still to do | How to tell it works |
 | --- | --- |
@@ -18,12 +18,13 @@ Version 1.2.0 recovers window positions when the same monitors return, for pinne
 - Monitors are recognised by model (the EDID manufacturer and product) and resolution, not by where Windows puts them. Each saved position remembers its monitor and the corner of that monitor, so the same screens in another arrangement still get their windows back (unit tests in `pruebas.ps1`; the VM with two identical virtual monitors tells them apart as `#1` and `#2`). Two identical monitors are told apart by their order from the left: swapping them swaps their windows. Layouts saved by earlier versions are still used when no saved layout matches the new signature.
 - In the VM, Windows itself already moves windows with their monitors when the arrangement changes, so that test guards against regressions; the translation is proved by the unit tests.
 - The saved layout remembers each window's virtual desktop, and the tests cover the matching an app reopening a window uses: each saved place goes to one window only, so two windows of the same program opened at once take different places, and a layout saved by an earlier version (no desktop) still moves windows without touching their desktops.
+- The update path is covered without the network (`pruebas.ps1`): version comparison, a manifest that is too big, names another file, carries a bad hash or size or a version that is not newer is refused, a download with a wrong size or hash is deleted instead of run, an installer changed after the download is not launched, the uninstall key tells an installed copy from a folder, and a failed check only leaves a reason. `release.yml` refuses a tag that does not match the version compiled into the resident.
 
 ## Smaller pending items
 
 - The panel is Spanish only.
 - Error message boxes still use the standard Windows style.
-- Publish a GitHub release for 1.1.0. Packages currently come from the Actions artifact.
+- Check the first in-app update between two real releases (1.4.0 to the next), including the silent restart of the resident.
 
 ## When to switch
 
